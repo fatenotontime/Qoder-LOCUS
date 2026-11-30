@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { JsonFileStore, type LocusState, type Store } from "./store.ts";
+import { JsonFileStore, MemoryStore, contentHash, type LocusState, type Store } from "./store.ts";
 import { AiError, clearAiConfig, describeConfig, getAiConfig, listAiModels, setAiConfig, testAiConnection } from "./services/ai.ts";
 import { loadAiConfigFile, removeAiConfigFile, saveAiConfigFile } from "./services/ai-config.ts";
 import {
@@ -27,7 +27,9 @@ import {
   importLiterature,
   importMeasurements,
   importParsedFile,
+  makeAsset,
   makeBinaryAsset,
+  documentOffsets,
   mapAiLiteratureCards,
   parsedSummaryText,
   prepareLiterature,
@@ -41,7 +43,7 @@ import {
   addManualOcr,
   addMeasurement,
   addSampleState,
-  appendEvent,
+  appendEvents,
   completeExecution,
   confirmOcr,
   confirmPreparation,
@@ -67,15 +69,22 @@ import {
   updatePreparation,
   uploadProtocolSource,
 } from "./services/experiment.ts";
-import { extractLiterature, runTask } from "./services/ai.ts";
+import { DATABASE_TYPES, EXTENSION_PATH, databaseDraftRows, extensionSource } from "./public/lib/research-database.js";
+import { getResearchDatabase, makeResearchDatabase, researchDatabaseSource, reviewResearchRows, saveResearchDatabase } from "./services/research-database.ts";
+import { extractLiterature, observeAiTasks, runTask } from "./services/ai.ts";
 import {
-  createAnalysisTask, setTaskCandidates, buildSnapshot, snapshotInput, applyRecommendation,
+  createAnalysisTask, setTaskCandidates, includeTaskCandidate, buildSnapshot, snapshotInput, applyRecommendation,
   submitResult, editResult, archiveResultFile, createReport,
   previewReportEdit, applyReportEdit, confirmReportBlock, draftReportBlocks,
   createChat, chatScopeSnapshot, chatHistoryInput, appendChatTurn, applyChatResponse,
   failChat, cancelChat, retryChat, adoptProposal, recoverInterruptedChats,
+  validateWorkspaceSelection, applyTaskSelection,
+  setChatScope,
 } from "./services/analysis.ts";
 import { traverseNetwork, changeHits } from "./services/references.ts";
+import { pdfPageImage } from "./services/pdf-scan.ts";
+import { analysisTableProfile, buildKernelRun, exportKernelScript, kernelResultTable, previewKernelScript } from "./services/kernel.ts";
+import { makeRecordForm, recordFormExecution, saveRecordEntry, saveInstrumentBatch, setRecordForm, recordMappingInput, acceptRecordMapping } from "./services/record-form.ts";
 import { buildContextMap, parsePicks } from "./services/context-map.ts";
 import { buildReportDocx, buildTraceabilityPackage, buildWholeLibraryPackage, inspectLibraryJson, countsOf } from "./services/export.ts";
 import { addPaperAttachment, createPaper, importBibliography, linkPaperTopic, updatePaper } from "./services/papers.ts";
@@ -99,6 +108,20 @@ import type { ExtractionRunRecord, ExtractionRunStatus, SourceKind, SourceRef } 
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PUBLIC_DIR = join(HERE, "public");
+/**
+ * 原生 Node 直服务 `public`（不走构建）时的叠加静态映射：这些文件由构建期注入到产物，public 里没有。
+ * 单一来源（不复制）：直接只读映射 `locus-site/web-overlay/` 下的文件；白名单精确到文件，杜绝目录穿越与多余暴露。
+ * 目录不存在（部署副本未带 locus-site）时静默 404，不影响其余静态资源。
+ */
+const OVERLAY_ADMIN_DIR = resolve(HERE, "..", "locus-site", "web-overlay");
+const EXTENSION_DOWNLOADS = resolve(HERE, "..", "locus-site", "demo-data", "originals", "extension");
+const OVERLAY_FILES: Record<string, string> = {
+  ...Object.fromEntries(["protocol.pdf", "handwritten.png", "measurements.csv", "database-observations.csv"].map((name) =>
+    ["/demo-data/originals/extension/" + name, join(EXTENSION_DOWNLOADS, name)])),
+  "/demo-data/locus-demo-public.zip": resolve(HERE, "..", "locus-site", "demo-data", "locus-demo-public.zip"),
+  "/settings/settings-fan.js": join(OVERLAY_ADMIN_DIR, "settings", "settings-fan.js"),
+  "/settings/settings-fan.css": join(OVERLAY_ADMIN_DIR, "settings", "settings-fan.css"),
+};
 const DATA_PATH = process.env.LOCUS_DATA ?? join(HERE, "data", "state.json");
 const AUDIT_DIR = join(dirname(DATA_PATH), "audit");
 /** AI 配置落盘位置：随数据目录（`sciworkbench/data/` 已被 .gitignore 覆盖）。含 Key，不入库。 */
@@ -119,6 +142,7 @@ function writeAudit(assetId: string, audit: { raws: { index: number; content: st
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
@@ -126,6 +150,8 @@ const MIME: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".pdf": "application/pdf",
+  ".csv": "text/csv; charset=utf-8",
   ".ico": "image/x-icon",
 };
 
@@ -144,6 +170,10 @@ export interface Job {
   done: number;
   total: number;
   message: string;
+  /** 回执归属：发起时的课题（迟到回执据此归位，不跟当前页面走）；知识提取同时给 runId/paperId。 */
+  topicId?: string;
+  /** 发起时的对象归属（分析任务/执行等），供客户端把回执归到发起时的对象。 */
+  objectRef?: { kind: string; id: string };
   result?: {
     assetId?: string; created?: number; reminder?: boolean; protocolId?: string; impactId?: string;
     ocrIds?: string[]; discarded?: boolean; paperId?: string; skipped?: number;
@@ -152,13 +182,20 @@ export interface Job {
     /** 知识提取（合同 §5.4/§6）：jobId 与持久 runId 同时返回；计数按阅读壳与知识项分别给出。 */
     runId?: string; runStatus?: ExtractionRunStatus; createdItems?: number; pendingItems?: number;
     duplicateCandidates?: string[]; unresolvedLinks?: string[];
+    /** 回执归属与结果定位：迟到回执按发起时的课题/对象归位。 */
+    topicId?: string; subquestionId?: string; taskId?: string; methods?: number; snapshotHash?: string; messageId?: string;
   };
   error?: string;
+  activeChunk?: number;
+  stage?: "table" | "python" | "result";
 }
 
-export async function createApp(store: Store, opts: { aiConfigPath?: string; originalRoot?: string } = {}) {
+type PublicShowcase = { protocol: Record<string, unknown>; record: { image: LocusState["assets"][number]; imagePath: string } & Record<string, unknown>; analysis: { taskId: string; method: unknown; run: import("./services/kernel.ts").KernelRun }; topicId: string };
+export async function createApp(store: Store, opts: { aiConfigPath?: string; originalRoot?: string; exerciseSeed?: LocusState; showcase?: PublicShowcase; exercise?: true } = {}) {
   const aiConfigPath = opts.aiConfigPath;
-  // 二进制原件专用根目录（state.json 外置）：未显式指定时用实例级临时目录（测试用），生产由 main 传数据目录下 originals/。
+  const extensionFile = OVERLAY_FILES[EXTENSION_PATH];
+  const extensionCsv = existsSync(extensionFile) ? readFileSync(extensionFile, "utf8") : "";
+  const extension = extensionCsv ? extensionSource(extensionCsv) : undefined;
   const originals = new OriginalStore(opts.originalRoot ?? join(tmpdir(), `locus-originals-${randomUUID()}`));
   // 启动读回本机保存的 AI 配置（环境变量优先；两者都无则未配置）。
   if (aiConfigPath && !getAiConfig()) {
@@ -166,6 +203,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
     if (saved) setAiConfig({ baseUrl: saved.baseUrl, model: saved.model, key: saved.key, timeoutMs: saved.timeoutMs });
   }
   let state: LocusState = await store.load();
+  const exerciseBaseline = opts.exercise ? state.knowledge.extractionRuns.map((r) => r.id) : [];
   // 启动恢复：服务重启后仍为 running 的模型消息成孤儿 → 标失败可重试（job 仅在内存）。
   {
     const rec = recoverInterruptedChats(state);
@@ -182,9 +220,18 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
     return run;
   }
   const jobs = new Map<string, Job>();
+  const activeAi = new Map<string, { task: string; startedAt: string }>();
+  const trackAi = (task: string) => {
+    const id = randomUUID();
+    activeAi.set(id, { task, startedAt: new Date().toISOString() });
+    return () => { activeAi.delete(id); };
+  };
   // 任务身份/重复提交守卫：同一原件的方案解析同时只允许一个在跑 job。
   const parsingAssets = new Set<string>();
   const recommendingTasks = new Set<string>();
+  const runningKernels = new Set<string>();
+  // 行保存幂等（会话内，0 依赖）：`execId::dedupeKey` → eventId；重试重放不重复追加（跨重启的持久幂等需 domain 字段，见交付说明）。
+  const eventDedupe = new Map<string, string>();
   // 知识提取运行控制（合同 §5.3/§5.4）：运行时 jobId ↔ 持久 runId；取消/暂停/继续/重试以 run 与 receipt 为准。
   const knowledgeRuns = new Map<string, KnowledgeControl>();
   const knowledgeJobByRun = new Map<string, string>();
@@ -336,6 +383,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
         if (chunk.receipt) continue; // 已成功块不重调模型
         if (signals.cancelling || run.status === "cancelled") break;
         if (signals.pausing) break;
+        job.activeChunk = index;
         job.message = `第 ${index + 1}/${total} 块，已出 ${job.result?.created ?? 0} 张`;
         let prepared: PreparedChunk | null = null;
         let errorMsg: string | undefined;
@@ -361,6 +409,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
         recountKnowledgeJob(runId);
       }
     } finally {
+      delete job.activeChunk;
       signals.running = false;
     }
     const cancelled = signals.cancelling || knowledgeRun(runId)?.status === "cancelled";
@@ -386,8 +435,9 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
     if (!knowledgeSignals.has(runId)) knowledgeSignals.set(runId, { cancelling: false, pausing: false, running: false, fatal: null });
     const job: Job = {
       id, status: "running", done: 0, total: run.chunks.length, message: "语义提取中…",
+      topicId: run.topicId, objectRef: { kind: "paper", id: run.paperRef.id },
       result: {
-        paperId: run.paperRef.id, runId, created: 0, skipped: 0, createdItems: 0, pendingItems: 0,
+        paperId: run.paperRef.id, runId, topicId: run.topicId, subquestionId: run.subquestionId, created: 0, skipped: 0, createdItems: 0, pendingItems: 0,
         chunkErrors: run.chunks.map((c, i) => (c.status === "failed" ? { index: i, error: c.error ?? "提取失败", recoverable: true } : null)).filter((x): x is { index: number; error: string; recoverable: boolean } => x !== null),
         duplicateCandidates: [], unresolvedLinks: [], runStatus: run.status,
       },
@@ -431,7 +481,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
     const snapshot = chatScopeSnapshot(state, chat, userText, cfg.model);
     const input = `${snapshotInput(snapshot)}\n\n讨论历史：\n${chatHistoryInput(chat)}`;
     const id = `job_${randomUUID()}`;
-    const job: Job = { id, status: "running", done: 0, total: 1, message: "上下文讨论中…" };
+    const job: Job = { id, status: "running", done: 0, total: 1, message: "上下文讨论中…", topicId: chat.topicId, objectRef: { kind: "chat", id: chatId } };
     jobs.set(id, job); trimJobs();
     void (async () => {
       try {
@@ -492,6 +542,13 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
   };
 
   const serveStatic = (res: ServerResponse, urlPath: string) => {
+    // 叠加静态映射（白名单精确匹配，只读单一来源）：原生 Node 下提供构建期才注入的设置折扇文件。
+    const overlay = OVERLAY_FILES[urlPath];
+    if (overlay) {
+      if (!existsSync(overlay) || !statSync(overlay).isFile()) { send(res, 404, "Not Found", "text/plain; charset=utf-8"); return; }
+      send(res, 200, readFileSync(overlay), MIME[extname(overlay)] ?? "application/octet-stream");
+      return;
+    }
     const rel = urlPath === "/" ? "index.html" : decodeURIComponent(urlPath.replace(/^\/+/, ""));
     const target = resolve(PUBLIC_DIR, normalize(rel));
     if (!target.startsWith(PUBLIC_DIR) || !existsSync(target) || !statSync(target).isFile()) {
@@ -509,7 +566,12 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
 
       if (!path.startsWith("/api/")) { serveStatic(res, path); return; }
 
-      if (method === "GET" && path === "/api/state") { send(res, 200, state); return; }
+      if (method === "GET" && path === "/api/state") {
+        send(res, 200, opts.exercise ? { ...state,
+          ...(opts.showcase && { display: { readOnly: false, showcase: { protocol: opts.showcase.protocol, record: opts.showcase.record } } }),
+          exercise: { baselineRuns: exerciseBaseline, active: true } } : state); return;
+      }
+      if (method === "GET" && path === "/api/ai/tasks") { send(res, 200, { tasks: [...activeAi.values()] }); return; }
       if (method === "GET" && path === "/api/ai/status") { send(res, 200, describeConfig(getAiConfig())); return; }
       const repDocx = path.match(/^\/api\/reports\/([^/]+)\/export\.docx$/);
       if (method === "GET" && repDocx) {
@@ -537,6 +599,14 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
         send(res, 200, { ok: true, start: t.start, nodes: t.nodes, edges: t.edges, downstreamByKind: t.downstreamByKind, pending: t.pending }); return;
       }
       // 上下文地图（只读；ADR-0027）：建任务前按 pick 推导 / 任务按当前选择。
+      const scriptRoute = method === "GET" && path.match(/^\/api\/analysis\/tasks\/([^/]+)\/kernel\/([^/]+)\/script$/);
+      if (scriptRoute) {
+        const task = state.analysisTasks.find((item) => item.id === decodeURIComponent(scriptRoute[1]));
+        const run = task?.kernelRuns?.find((item) => item.id === decodeURIComponent(scriptRoute[2]));
+        if (!task || !run) throw new AppError(404, "Python 运行记录不存在。");
+        sendBinary(res, 200, exportKernelScript(state, task, run), "locus-" + run.id + ".py", "text/x-python; charset=utf-8");
+        return;
+      }
       if (method === "GET" && path === "/api/analysis/map") {
         const topicId = url.searchParams.get("topicId") ?? "";
         if (!topicId) { send(res, 404, { error: "缺少 topicId。" }); return; }
@@ -749,9 +819,13 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
       const origGet = path.match(/^\/api\/originals\/([^/]+)$/);
       if (method === "GET" && origGet) {
         const id = decodeURIComponent(origGet[1]);
-        if (!originals.has(id)) { send(res, 404, { error: `原件不存在：${id}` }); return; }
+        if (!state.assets.some((a) => a.originalId === id) || !originals.has(id)) { send(res, 404, { error: `原件不存在：${id}` }); return; }
         const meta = originals.meta(id);
         const bytes = originals.retrieve(id);
+        if (meta.mediaTypeGuess === "application/pdf" && url.searchParams.get("view") === "1") {
+          res.writeHead(200, { "content-type": "application/pdf", "x-content-type-options": "nosniff" });
+          res.end(bytes); return;
+        }
         sendBinary(res, 200, Buffer.from(bytes), meta.fileName, meta.mediaTypeGuess);
         return;
       }
@@ -764,6 +838,55 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
       if (method === "POST") {
         const raw = await readBody(req);
         const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        if (path === "/api/research-databases") {
+          const db = makeResearchDatabase(state, body);
+          const next = saveResearchDatabase(state, db);
+          await store.save(next); state = next;
+          send(res, 201, { id: db.id }); return;
+        }
+        const databaseAction = path.match(/^\/api\/research-databases\/([^/]+)\/(draft|review)$/);
+        if (databaseAction) {
+          const id = decodeURIComponent(databaseAction[1]);
+          const db = getResearchDatabase(state, id, extension);
+          if (databaseAction[2] === "review") {
+            const next = saveResearchDatabase(state, reviewResearchRows(db, body));
+            await store.save(next); state = next;
+            send(res, 200, { ok: true }); return;
+          }
+          const cfg = getAiConfig();
+          if (!cfg) throw new AppError(409, "请先在设置中配置模型。原表已归档，可稍后生成草稿。");
+          const source = researchDatabaseSource(state, db, String(body.sourceId ?? ""), extension);
+          const first = Number(body.start ?? 1);
+          if (!Number.isInteger(first) || first < 1 || first > source.rows.length) throw new AppError(422, "起始行超出原表范围。");
+          const start = first - 1;
+          const end = Math.min(start + 100, source.rows.length);
+          const hash = contentHash(JSON.stringify([source.columns, source.rows]));
+          const type = DATABASE_TYPES[db.type];
+          const alreadyImported = (entry: typeof db.imports[number]) => entry.sourceId === source.id && entry.sourceHash === hash &&
+            entry.sourceRevision === source.revision && entry.start === start && entry.end === end;
+          if (db.imports.some(alreadyImported)) { send(res, 200, { rows: 0, existing: true }); return; }
+          const answer = await runTask(cfg, "database_rows", JSON.stringify({
+            fields: type.fields, required: type.required, labelKeys: type.labels, sourceName: source.name,
+            columns: source.columns, examples: source.rows.slice(start, Math.min(start + 8, end)).map((row) => row.map((cell) => cell.slice(0, 300))),
+          }));
+          const result = await commitState(async (latest) => {
+            const current = getResearchDatabase(latest, id, extension);
+            const check = researchDatabaseSource(latest, current, source.id, extension);
+            if (check.revision !== source.revision || contentHash(JSON.stringify([check.columns, check.rows])) !== hash) {
+              throw new AppError(409, "原表在生成期间已更新，请重新选择来源。");
+            }
+            if (current.imports.some(alreadyImported)) return { rows: 0, existing: true };
+            const rows = databaseDraftRows(current, source, start, end, answer.value);
+            if (!rows.length) throw new AppError(422, "模型没有提出符合结构的新增行。请检查来源列与数据库用途。");
+            const imports = [...current.imports, { id: randomUUID(), at: new Date().toISOString(),
+              sourceId: source.id, sourceRevision: source.revision, sourceHash: hash, start, end, model: cfg.model, raw: answer.raw }];
+            const importId = imports.at(-1)!.id;
+            const next = saveResearchDatabase(latest, { ...current, rows: [...current.rows, ...rows.map((row) => ({ ...row, importId }))], imports });
+            await store.save(next); state = next;
+            return { rows: rows.length, nextStart: end < source.rows.length ? end + 1 : null };
+          });
+          send(res, 200, result); return;
+        }
 
         if (path === "/api/ai/config") {
           const ok = setAiConfig({ baseUrl: body.baseUrl, model: body.model, key: body.key, timeoutMs: body.timeoutMs });
@@ -832,8 +955,9 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
         // ── 领域知识积累（合同 §6）：显式附件＋研究目的 → 固定 run 输入 → 逐块结构化入库（新壳＋实体同笔）──
         if (path === "/api/knowledge/jobs") {
           const cfg = getAiConfig();
-          if (!cfg) { send(res, 400, { error: "未配置 AI：请在页面「AI 配置」填写 baseUrl / 模型 / Key。" }); return; }
+          if (!cfg) { send(res, 400, { error: "未配置 AI：请在「设置 → 模型设置」填写 baseUrl / 模型 / Key。" }); return; }
           const input: KnowledgeRunInput = {
+            scopeNote: String(body.scopeNote ?? ""),
             paperId: String(body.paperId ?? ""),
             attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds.map((x) => String(x)) : (body.attachmentIds as never),
             purpose: String(body.purpose ?? ""),
@@ -842,12 +966,12 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
             idempotencyKey: String(body.idempotencyKey ?? ""),
           };
           // 校验先于落库与模型调用：非法输入不建 run、不产生知识、不调模型（T06）。
-          const { run: fresh, assets, inputHash } = prepareKnowledgeRun(state, input);
+          const { run: fresh, assets, inputHash } = prepareKnowledgeRun(state, input, opts.exercise ? 2400 : undefined);
           const sameKey = state.knowledge.extractionRuns.filter((r) => r.idempotencyKey === fresh.idempotencyKey);
           const replay = sameKey.find((r) => r.inputHash === inputHash);
           if (replay) {
             // 同键同输入：返回既有 run，不新建、不重调模型（§6.3）；未跑完由「继续」显式续跑。
-            send(res, 200, { ok: true, replayed: true, jobId: knowledgeJobByRun.get(replay.id) ?? null, runId: replay.id, total: replay.chunks.length, runStatus: replay.status });
+            send(res, 200, { ok: true, replayed: true, jobId: knowledgeJobByRun.get(replay.id) ?? null, runId: replay.id, total: replay.chunks.length, runStatus: replay.status, topicId: replay.topicId ?? null, subquestionId: replay.subquestionId ?? null });
             return;
           }
           if (sameKey.length > 0) {
@@ -865,7 +989,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           const withRun: LocusState = { ...state, knowledge: { ...k, extractionRuns: [...k.extractionRuns, fresh] } };
           await store.save(withRun); state = withRun;
           const jobId = startKnowledgeRun(cfg, fresh.id);
-          send(res, 202, { ok: true, jobId, runId: fresh.id, total: fresh.chunks.length, inputHash, runStatus: fresh.status });
+          send(res, 202, { ok: true, jobId, runId: fresh.id, total: fresh.chunks.length, inputHash, runStatus: fresh.status, topicId: fresh.topicId ?? null, subquestionId: fresh.subquestionId ?? null });
           return;
         }
         const kjAction = path.match(/^\/api\/knowledge\/jobs\/([^/]+)\/(cancel|pause|resume)$/);
@@ -1051,6 +1175,36 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           send(res, 200, { ok: true, id: r.item.id, revision: r.item.revision, review: r.item.payload.review.status, nature: r.item.payload.nature });
           return;
         }
+        if (path === "/api/import/scan-page") {
+          const cfg = getAiConfig();
+          if (!cfg) throw new AppError(422, "请在模型设置中配置支持图片的模型。");
+          const source = state.assets.find((item) => item.id === body.assetId);
+          if (!source?.originalId || source.mediaType !== "application/pdf" || !["literature","protocol"].includes(source.kind)) {
+            throw new AppError(404, "未找到扫描 PDF 原件。");
+          }
+          const page = Number(body.page);
+          const dataUrl = await pdfPageImage(originals.retrieve(source.originalId), page);
+          const { ocrs, model, raw } = await runOcr(cfg, { ...source, kind: "image", text: dataUrl });
+          const text = ocrs.map((entry) => entry.rawText).filter(Boolean).join("\n\n").trim();
+          if (!text) throw new AppError(422, "本页没有识别出文字，请核对原页。");
+          await commitState(async (latest) => {
+            const parents = latest.attachments.filter((att) => att.assetId === source.id);
+            if (latest.assets.some((item) => item.transcriptOf?.assetId === source.id && item.transcriptOf.page === page && item.text === text)) {
+              throw new AppError(409, "该页已有相同转录。");
+            }
+            const version = target => `${target.version ? target.version + " · " : ""}第 ${page} 页 OCR`;
+            const asset = { ...source, id: "ast_" + randomUUID(), text, name: `${source.name} · 第 ${page} 页 OCR`,
+              hash: contentHash(text), fingerprint: contentHash(text), parseStatus: "ok", createdAt: new Date().toISOString(),
+              transcriptOf: { assetId: source.id, page, model, raw },
+              documentBlocks: [{ start: 0, end: text.length, origin: { kind: "pdf-page" as const, page } }],
+            };
+            const links = parents.map((att) => ({ ...att, id: "att_" + randomUUID(), assetId: asset.id, version: version(att), createdAt: asset.createdAt }));
+            const next = { ...latest, assets: [...latest.assets, asset], attachments: [...latest.attachments, ...links] };
+            await store.save(next); state = next;
+            send(res, 200, { ok: true, assetId: asset.id, attachmentId: links[0]?.id });
+          });
+          return;
+        }
         if (path === "/api/import/file") {
           const name = String(body.name ?? "").trim();
           if (!name) { send(res, 422, { error: "缺少文件名。" }); return; }
@@ -1069,22 +1223,32 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           if (parsed.format === "xlsx" && parsed.tables.length === 0) {
             const sheets = parsed.sheets ?? (await listWorkbookSheets(bytes));
             const pick = sheets.find((s) => s.state === "visible" && !s.isEmpty) ?? sheets.find((s) => s.state === "visible") ?? sheets[0];
-            if (pick) parsed = await parseBytes(bytes, name, { sheet: pick.name });
+            const requested = typeof body.sheet === "string" ? body.sheet : "";
+            if (body.preview === true) { send(res, 200, { ok: true, sheets, defaultSheet: pick?.name }); return; }
+            const chosen = requested ? sheets.find((sheet) => sheet.name === requested && sheet.state === "visible") : pick;
+            if (requested && !chosen) throw new AppError(422, "找不到所选工作表。");
+            if (chosen) parsed = await parseBytes(bytes, name, { sheet: chosen.name });
+          }
+          const executionId = typeof body.executionId === "string" ? body.executionId : undefined;
+          if (executionId && (body.kind !== "measurement" ||
+              !state.executions.some((e) => e.id === executionId && e.topicId === body.topicId && (e.phase ?? "recording") !== "preparing"))) {
+            throw new AppError(422, "请选择本课题已确认方案的执行记录。");
           }
           const saved = originals.save(bytes, name); // 超限抛 ImportError(original_too_large)，去重按原始字节 hash
           const parsedWithSource = { ...parsed, sourceId: saved.id };
           const kind = body.kind === "literature" || body.kind === "measurement" || body.kind === "protocol" ? body.kind as "literature" | "measurement" | "protocol" : binaryAssetKind(parsedWithSource.format, name);
           const paperId = typeof body.paperId === "string" && body.paperId ? body.paperId : undefined;
-          const asset = makeBinaryAsset({
+          const asset = { ...makeBinaryAsset({
             kind, name, originalId: saved.id, mediaType: saved.mediaTypeGuess, byteLength: saved.byteLength,
-            hash: saved.hash, summary: parsedSummaryText(parsedWithSource), topicId: body.topicId as string | undefined,
-          });
-          const outcome = importParsedFile(state, asset, parsedWithSource, { topicId: body.topicId as string | undefined, paperId });
+            hash: saved.hash, summary: parsedSummaryText(parsedWithSource), documentBlocks: documentOffsets(parsedWithSource), topicId: body.topicId as string | undefined,
+          }), parseStatus: parsedWithSource.status };
+          const outcome = importParsedFile(state, asset, parsedWithSource, { topicId: body.topicId as string | undefined, paperId, executionId,
+            role: body.role === "supplement" || body.role === "other" ? body.role : "fulltext", version: String(body.version ?? "").trim().slice(0, 80) });
           await store.save(outcome.state); state = outcome.state;
           send(res, 200, {
             ok: true, assetId: asset.id, originalId: saved.id, kind,
             parse: { status: outcome.status, format: outcome.format, warnings: outcome.warnings, unknowns: outcome.unknowns },
-            created: outcome.created,
+            created: outcome.created, attachmentId: outcome.state.attachments.find((a) => a.assetId === asset.id)?.id,
           });
           return;
         }
@@ -1093,7 +1257,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           const input = { name: String(body.name ?? ""), text: String(body.text ?? ""), mode, topicId: body.topicId as string | undefined };
           if (mode === "ai") {
             const cfg = getAiConfig();
-            if (!cfg) { send(res, 400, { error: "未配置 AI：请在页面「AI 配置」填写 baseUrl / 模型 / Key。" }); return; }
+            if (!cfg) { send(res, 400, { error: "未配置 AI：请在「设置 → 模型设置」填写 baseUrl / 模型 / Key。" }); return; }
             // 第一阶段同步完成：校验/查重早拒；AI 计算与 state 写回分离，
             // 完成时对**最新** state 只追加本 job 的新实体，不覆盖等待期编辑。
             const { asset } = prepareLiterature(state, input);
@@ -1109,7 +1273,7 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
                   await commitState(async (latest) => {
                     const r = applyLiterature(latest, asset, cards, input.topicId, audit);
                     await store.save(r.state); state = r.state;
-                    writeAudit(asset.id, audit);
+                    if (!opts.exercise) writeAudit(asset.id, audit);
                     job.status = "done"; job.result = { assetId: asset.id, created: r.created, reminder: r.reminder }; job.message = "完成";
                   });
                 } catch (e) {
@@ -1252,11 +1416,12 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           send(res, 200, { ok: true, assetId: r.asset.id }); return;
         }
         if (path === "/api/protocols/parse") {
-          const cfg = getAiConfig();
-          if (!cfg) { send(res, 422, { error: "AI 未配置：无法解析方案。原件已归档的可稍后解析；也可先手工创建方案。" }); return; }
           const assetId = String(body.assetId ?? "");
           const asset = state.assets.find((a) => a.id === assetId);
           if (!asset) { send(res, 404, { error: `原件不存在：${assetId}` }); return; }
+          if (!asset.text.trim()) { send(res, 422, { error: "原件没有可用文字，请先识别扫描页或换用可复制文本的源文件。" }); return; }
+          const cfg = getAiConfig();
+          if (!cfg) { send(res, 422, { error: "AI 未配置：配置模型后即可生成方案草稿。" }); return; }
           // 从论文方法重构须标明不是作者原始方案；reconstructed 仅接受文献类原件。
           const sourceKind = body.sourceKind === "reconstructed" ? "reconstructed" : "ai-draft";
           if (sourceKind === "reconstructed" && asset.kind !== "literature") { send(res, 422, { error: "重构来源须为文献/论文附件原件。" }); return; }
@@ -1281,6 +1446,131 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
             finally { parsingAssets.delete(assetId); }
           })();
           send(res, 202, { ok: true, jobId: id }); return;
+        }
+        const recordMap = path.match(/^\/api\/executions\/([^/]+)\/record-form\/map$/);
+        if (recordMap) {
+          const cfg = getAiConfig();
+          if (!cfg) throw new AppError(422, "配置模型后可补充提示并重新匹配。");
+          const id = decodeURIComponent(recordMap[1]);
+          const target = recordMappingInput(state, id, body);
+          const { value, raw } = await runTask(cfg, "record_map", JSON.stringify({
+            purpose: target.snapshot.purpose, fields: target.form.fields, rawCells: target.cells,
+            previous: target.history.map(({ hint, summary, mapping }) => ({ hint, summary, mapping })), hint: target.hint,
+          }));
+          const matched = await commitState(async (latest) => {
+            recordMappingInput(latest, id, body);
+            const { state: next, ...receipt } = acceptRecordMapping(latest, target, value, cfg.model, raw);
+            await store.save(next); state = next; return receipt;
+          });
+          send(res, 200, matched); return;
+        }
+        const recordForm = path.match(/^\/api\/executions\/([^/]+)\/record-form(?:\/(entries|batch))?$/);
+        if (recordForm) {
+          const id = decodeURIComponent(recordForm[1]);
+          if (recordForm[2] === "batch") {
+            const saved = await commitState(async (latest) => {
+              const result = saveInstrumentBatch(latest, id, body);
+              if (result.state !== latest) { await store.save(result.state); state = result.state; }
+              return { output: result.output, saved: result.saved };
+            });
+            send(res, 200, { ok: true, ...saved }); return;
+          }
+          if (recordForm[2] === "entries") {
+            const saved = await commitState(async (latest) => {
+              const r = saveRecordEntry(latest, id, body);
+              if (r.state !== latest) { await store.save(r.state); state = r.state; }
+              return { entry: r.entry, output: r.output };
+            });
+            send(res, 200, { ok: true, ...saved }); return;
+          }
+          const target = recordFormExecution(state, id);
+          if (body.regenerate === true) {
+            const prior = target.execution.recordForm;
+            if (!prior || body.baseSchemaHash !== prior.schemaHash) throw new AppError(409, "当前记录字段已变化，请同时刷新。");
+            const cfg = getAiConfig();
+            if (!cfg) throw new AppError(409, "请在设置中配置模型，再重新生成。");
+            const conditions = typeof body.conditions === "string" ? body.conditions.trim() : "";
+            if (conditions.length > 1000) throw new AppError(422, "补充条件最多 1000 字。");
+            const answer = await runTask(cfg, "record_form", JSON.stringify({
+              protocol: target.snapshot, currentFields: prior.fields, userConditions: conditions,
+            }));
+            const candidate = { id: randomUUID(), baseHash: prior.schemaHash, conditions,
+              form: makeRecordForm(target.snapshot, answer.value, cfg.model, answer.raw) };
+            await commitState(async (latest) => {
+              const current = recordFormExecution(latest, id);
+              if (current.execution.recordForm?.schemaHash !== prior.schemaHash || current.protocolHash !== candidate.form.protocolHash ||
+                  current.execution.proposedRecordForm?.id !== target.execution.proposedRecordForm?.id) {
+                throw new AppError(409, "生成期间字段草稿有变化，请刷新后再试。");
+              }
+              const next = { ...latest, executions: latest.executions.map((execution) => execution.id === id ? { ...execution, proposedRecordForm: candidate } : execution) };
+              await store.save(next); state = next;
+            });
+            send(res, 200, { ok: true }); return;
+          }
+          if (body.discardProposalId !== undefined) {
+            await commitState(async (latest) => {
+              const current = recordFormExecution(latest, id);
+              if (current.execution.proposedRecordForm?.id !== body.discardProposalId) throw new AppError(409, "这份草稿已变化。");
+              const next = { ...latest, executions: latest.executions.map((execution) => execution.id === id ? { ...execution, proposedRecordForm: undefined } : execution) };
+              await store.save(next); state = next;
+            });
+            send(res, 200, { ok: true }); return;
+          }
+          if (body.reviewFields !== undefined) {
+            const prior = target.execution.recordForm;
+            if (!prior || prior.schemaHash !== body.schemaHash || prior.protocolHash !== target.protocolHash) {
+              throw new AppError(409, "记录字段已变化，请刷新后核对。");
+            }
+            if (!Array.isArray(body.reviewFields) || body.reviewFields.length > 20) throw new AppError(422, "请核对字段清单（最多 20 项）。");
+            const candidate = body.proposalId === undefined ? null : target.execution.proposedRecordForm;
+            if (body.proposalId !== undefined && (!candidate || candidate.id !== body.proposalId || candidate.baseHash !== prior.schemaHash)) {
+              throw new AppError(409, "重新生成的草稿已变化，请刷新后核对。");
+            }
+            const proposed = candidate?.form ?? prior;
+            const edited = makeRecordForm(target.snapshot, { fields: body.reviewFields, sourceMode: "sourceMode" in body ? body.sourceMode : proposed.sourceMode, suggestions: proposed.suggestions }, proposed.model, proposed.raw);
+            if (edited.fields.length !== body.reviewFields.length) throw new AppError(422, "每个字段需有不同的名称，并关联本次执行的步骤。");
+            const reviewed = { ...edited, origin: proposed.origin, generationConditions: candidate?.conditions ?? proposed.generationConditions, proposedFields: proposed.proposedFields ?? proposed.fields, reviewedAt: new Date().toISOString() };
+            const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+            const updated = await commitState(async (latest) => {
+              const current = recordFormExecution(latest, id);
+              if (JSON.stringify(current.execution.recordForm ?? null) !== JSON.stringify(prior) ||
+                current.protocolHash !== prior.protocolHash || (candidate && current.execution.proposedRecordForm?.id !== candidate.id)) {
+                throw new AppError(409, "记录字段或已保存的观察有变化，请刷新后核对。");
+              }
+              if (prior.rows.length && !reason) throw new AppError(422, "已有正式记录，创建新字段版本须填写原因。");
+              const replacement = setRecordForm(latest, { ...current.execution, proposedRecordForm: undefined }, reviewed, reason || undefined);
+              let next = replacement.state;
+              if (prior.rows.length) next = registerImpact(next, {
+                topicId: current.execution.topicId,
+                change: { entityKind: "execution", entityId: id, revision: replacement.form.revision ?? 1,
+                  summary: "记录字段改版，仅用于后续观察：" + reason },
+                aiConfigured: getAiConfig() !== null,
+              }).state;
+              await store.save(next); state = next;
+              return replacement.form;
+            });
+            send(res, 200, { ok: true, form: updated }); return;
+          }
+          const prior = target.execution.recordForm ?? null;
+          if (prior?.rows.length) throw new AppError(409, "已有正式记录。请在字段编辑中创建新版本。");
+          if ("baseSchemaHash" in body && body.baseSchemaHash !== (prior?.schemaHash ?? null)) {
+            throw new AppError(409, "记录字段已变化，请刷新后重新识别。");
+          }
+          const cfg = body.useAi === true ? getAiConfig() : null;
+          if (body.useAi === true && !cfg) throw new AppError(409, "请先配置模型，或直接使用方案已定义的字段。");
+          const guessed = cfg ? await runTask(cfg, "record_form", JSON.stringify(target.snapshot)) : null;
+          const draft = { ...makeRecordForm(target.snapshot, guessed?.value, cfg?.model, guessed?.raw), ...(body.review === true && { reviewPending: true }) };
+          const stored = await commitState(async (latest) => {
+            const current = recordFormExecution(latest, id);
+            if (current.protocolHash !== draft.protocolHash) throw new AppError(409, "执行方案已变化，请重新识别。");
+            if (JSON.stringify(current.execution.recordForm ?? null) !== JSON.stringify(prior)) {
+              throw new AppError(409, "识别期间记录字段已变化，请刷新后重新识别。");
+            }
+            const { state: next, form } = setRecordForm(latest, current.execution, draft);
+            await store.save(next); state = next;
+            return form;
+          });
+          send(res, 200, { ok: true, form: stored }); return;
         }
         const protoEdit = path.match(/^\/api\/protocols\/([^/]+)\/edit$/);
         if (protoEdit) {
@@ -1348,16 +1638,44 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
         }
         const execEvents = path.match(/^\/api\/executions\/([^/]+)\/events$/);
         if (execEvents) {
-          const r = appendEvent(state, decodeURIComponent(execEvents[1]), {
-            kind: body.kind as never,
-            stepId: body.stepId as string | undefined,
-            text: body.text as string | undefined,
-            actual: body.actual as never,
-            at: body.at as string | undefined,
-            backfilled: body.backfilled === true,
+          const execId = decodeURIComponent(execEvents[1]);
+          type EvIn = Parameters<typeof appendEvents>[2][number];
+          const toInput = (e: Record<string, unknown>): EvIn => ({
+            kind: e.kind as never,
+            stepId: e.stepId as string | undefined,
+            text: e.text as string | undefined,
+            actual: e.actual as never,
+            at: e.at as string | undefined,
+            backfilled: e.backfilled === true,
+            dedupeKey: typeof e.dedupeKey === "string" ? e.dedupeKey : undefined,
           });
-          await store.save(r.state); state = r.state;
-          send(res, 200, { ok: true, eventId: r.execution.events[r.execution.events.length - 1].id }); return;
+          // 一次提交可含多条事件（实际步骤＋偏差同笔）；单条时沿用旧体 {kind,...}，响应仍给 eventId。
+          const batch: EvIn[] = Array.isArray(body.events)
+            ? (body.events as Record<string, unknown>[]).map(toInput)
+            : [toInput(body as Record<string, unknown>)];
+          const replay = new Map<number, string>();
+          const fresh: EvIn[] = [];
+          batch.forEach((inp, i) => {
+            const key = inp.dedupeKey;
+            const hit = key ? eventDedupe.get(`${execId}::${key}`) : undefined;
+            if (hit) replay.set(i, hit); else fresh.push(inp);
+          });
+          let appended: { id: string }[] = [];
+          if (fresh.length) {
+            const r = appendEvents(state, execId, fresh); // 整体校验后整体追加：任一条不合规都不半写
+            await store.save(r.state); state = r.state;
+            appended = r.appended;
+          }
+          const eventIds: (string | undefined)[] = [];
+          let fi = 0;
+          batch.forEach((inp, i) => {
+            if (replay.has(i)) { eventIds.push(replay.get(i)); return; }
+            const ev = appended[fi++];
+            if (ev && inp.dedupeKey) eventDedupe.set(`${execId}::${inp.dedupeKey}`, ev.id);
+            eventIds.push(ev?.id);
+          });
+          if (Array.isArray(body.events)) { send(res, 200, { ok: true, eventIds, replayed: replay.size > 0 }); return; }
+          send(res, 200, { ok: true, eventId: eventIds[0], replayed: replay.size > 0 }); return;
         }
         const evEdit = path.match(/^\/api\/executions\/([^/]+)\/events\/([^/]+)\/edit$/);
         if (evEdit) {
@@ -1410,6 +1728,8 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
             handling: body.handling as string | undefined,
             use: body.use as string | undefined,
             note: body.note as string | undefined,
+            location: body.location as string | undefined,
+            storageConditions: body.storageConditions as string | undefined, occurredAt: body.occurredAt as string | undefined,
           });
           await store.save(r.state); state = r.state;
           send(res, 200, { ok: true, sampleId: r.sample.id }); return;
@@ -1421,6 +1741,8 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
             handling: body.handling as string | undefined,
             use: body.use as string | undefined,
             note: body.note as string | undefined,
+            location: body.location as string | undefined,
+            storageConditions: body.storageConditions as string | undefined, occurredAt: body.occurredAt as string | undefined,
           });
           await store.save(r.state); state = r.state;
           send(res, 200, { ok: true, revision: r.sample.states.length }); return;
@@ -1573,14 +1895,19 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           const r = createAnalysisTask(state, {
             topicId: String(body.topicId ?? ""), subquestionId: body.subquestionId as string | undefined,
             title: String(body.title ?? ""), core: body.core as unknown[], optional: body.optional as unknown[] | undefined,
+            // 工作台入口（workspace:true）要求子问题必选；既有调用方不带标记，行为不变。
+            enforceSubquestion: body.workspace === true,
           });
           await store.save(r.state); state = r.state;
           send(res, 200, { ok: true, taskId: r.task.id }); return;
         }
         const atCandidates = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/candidates$/);
         if (atCandidates) {
-          const r = setTaskCandidates(state, decodeURIComponent(atCandidates[1]), body.optional as { ref: unknown; included: boolean }[]);
-          await store.save(r.state); state = r.state;
+          const taskId = decodeURIComponent(atCandidates[1]);
+          const next = body.includeRef === undefined
+            ? setTaskCandidates(state, taskId, body.optional as { ref: unknown; included: boolean }[])
+            : includeTaskCandidate(state, taskId, body.includeRef);
+          if (next.state !== state) { await store.save(next.state); state = next.state; }
           send(res, 200, { ok: true }); return;
         }
         const atRecommend = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/recommend$/);
@@ -1592,11 +1919,35 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           if (!task) { send(res, 404, { error: `分析任务不存在：${taskId}` }); return; }
           const purpose = String(body.purpose ?? "").trim();
           if (!purpose) { send(res, 422, { error: "推荐须写明研究目的。" }); return; }
-          if (recommendingTasks.has(taskId)) { send(res, 409, { error: "该任务已有推荐在运行，请等待完成，勿重复提交。" }); return; }
-          const snapshot = buildSnapshot(state, task, purpose, cfg.model, "analysis_recommend/v1");
+          // 工作台入口：接受本次选项及其可校验版本，同一次请求内校验课题/对象/版本后据提交的选择冻结快照。
+          // 既有调用方（只发 purpose）不带 selection/topicId，走原路径，行为不变。
+          const isWorkspace = body.workspace === true || body.selection !== undefined || body.topicId !== undefined;
+          let taskForSnap = task;
+          if (isWorkspace) {
+            const selBody = (body.selection ?? {}) as Record<string, unknown>;
+            const sel = validateWorkspaceSelection(state, task, {
+              topicId: (body.topicId ?? selBody.topicId) as string | undefined,
+              subquestionId: (body.subquestionId ?? selBody.subquestionId) as string | undefined,
+              core: (body.core ?? selBody.core) as unknown[] | undefined,
+              optional: (body.optional ?? selBody.optional) as unknown[] | undefined,
+              versions: (body.versions ?? selBody.versions) as Record<string, string> | undefined,
+            });
+            if (sel.stale.length) {
+              send(res, 409, { error: `提交期间有 ${sel.stale.length} 个对象已改版，本次推荐已阻止；请复核后重试（保留当前选择）。`, code: "selection_stale", stale: sel.stale.map((s) => ({ refKey: s.refKey, current: s.current, expected: s.expected })) });
+              return;
+            }
+            if (recommendingTasks.has(taskId)) { send(res, 409, { error: "该任务已有推荐在运行，请等待完成，勿重复提交。" }); return; }
+            // 先原子持久化本次选择：模型失败也保留用户当前选择。
+            const applied = applyTaskSelection(state, taskId, sel);
+            await store.save(applied.state); state = applied.state;
+            taskForSnap = applied.task;
+          } else if (recommendingTasks.has(taskId)) {
+            send(res, 409, { error: "该任务已有推荐在运行，请等待完成，勿重复提交。" }); return;
+          }
+          const snapshot = buildSnapshot(state, taskForSnap, purpose, cfg.model, "analysis_recommend/v2", analysisTableProfile(state, taskForSnap));
           recommendingTasks.add(taskId);
           const id = `job_${randomUUID()}`;
-          const job: Job = { id, status: "running", done: 0, total: 1, message: "方法推荐中…" };
+          const job: Job = { id, status: "running", done: 0, total: 1, message: "方法推荐中…", topicId: task.topicId, objectRef: { kind: "analysisTask", id: taskId } };
           jobs.set(id, job); trimJobs();
           void (async () => {
             try {
@@ -1606,24 +1957,153 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
                 await store.save(r.state); state = r.state;
                 writeAudit(taskId, { raws: [{ index: 0, content: raw }], model: cfg.model }, "analysis_recommend");
                 job.status = "done";
-                job.result = { taskId, methods: r.task.recommendation!.methods.length, snapshotHash: snapshot.hash };
+                job.result = { taskId, topicId: task.topicId, subquestionId: taskForSnap.subquestionId, methods: r.task.recommendation!.methods.length, snapshotHash: snapshot.hash };
                 job.message = "完成";
               });
             } catch (e) { job.status = "error"; job.error = (e as Error).message ?? "失败"; }
             finally { recommendingTasks.delete(taskId); }
           })();
-          send(res, 202, { ok: true, jobId: id, snapshotHash: snapshot.hash }); return;
+          send(res, 202, { ok: true, jobId: id, snapshotHash: snapshot.hash, topicId: task.topicId, subquestionId: taskForSnap.subquestionId ?? null }); return;
+        }
+        const kernelTable = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/kernel\/([^/]+)\/table$/);
+        if (kernelTable) {
+          const task = state.analysisTasks.find((item) => item.id === decodeURIComponent(kernelTable[1]));
+          const run = task?.kernelRuns?.find((item) => item.id === decodeURIComponent(kernelTable[2]));
+          if (!task || !run) throw new AppError(404, "Python 运行记录不存在。");
+          const result = kernelResultTable(state, task, run);
+          if (result.state !== state) { await store.save(result.state); state = result.state; }
+          send(res, 200, { ok: true, tableId: result.table.id });
+          return;
+        }
+        const kernelPlan = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/kernel-plan$/);
+        if (kernelPlan) {
+          const task = state.analysisTasks.find((entry) => entry.id === decodeURIComponent(kernelPlan[1]));
+          if (!task) throw new AppError(404, "分析任务不存在。");
+          const index = Number(body.methodIndex ?? 0);
+          const recommended = task.recommendation?.methods[index]?.kernel;
+          const plan = previewKernelScript(state, task, recommended ?? body.spec);
+          const cfg = recommended ? getAiConfig() : null;
+          if (cfg) {
+            const { value } = await runTask(cfg, "analysis_script", JSON.stringify({
+              method: task.recommendation?.methods[index], methodSpec: plan.spec, tables: analysisTableProfile(state, task),
+            }));
+            const checked = previewKernelScript(state, task, (value as { kernel?: unknown })?.kernel ?? {});
+            if (JSON.stringify(checked.spec) !== JSON.stringify(plan.spec) || checked.sourceHash !== plan.sourceHash) {
+              throw new AppError(409, "脚本字段与已确认方法或数据版本不一致，请复核推荐。");
+            }
+          }
+          send(res, 200, { ...plan, validatedByModel: Boolean(cfg) }); return;
+        }
+        const analysisAssembly = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/assemble$/);
+        if (analysisAssembly) {
+          const taskId = decodeURIComponent(analysisAssembly[1]);
+          const task = state.analysisTasks.find((entry) => entry.id === taskId);
+          if (!task) throw new AppError(404, "分析任务不存在。");
+          const results = state.analysisResults.filter((entry) => task.resultIds.includes(entry.id));
+          const runs = task.kernelRuns ?? [];
+          if (!runs.length && !results.length) throw new AppError(422, "请先运行脚本或提交结果。");
+          const methods = task.recommendation?.methods ?? [];
+          const ownsRun = (method: typeof methods[number]) => runs.some((run) => method.kernel && JSON.stringify(run.spec) === JSON.stringify(method.kernel));
+          if (methods.some((method) => !ownsRun(method) && !results.some((result) =>
+            result.adoptedRecommendation === method.name && result.assetIds.length))) {
+            throw new AppError(422, "还有推荐项未完成，请运行脚本或为该项提交结果文件。");
+          }
+          const evidence = { taskId, title: task.title, core: task.core, snapshotHash: task.snapshot?.hash || runs.at(-1)?.snapshot.hash || "",
+            runs: runs.map((run) => ({id: run.id, source:run.source, spec:run.spec, rows:run.rows.slice(0,30), omitted:run.omitted.length})),
+            results: results.map(({ id, method, params, assetIds, adoptedRecommendation }) => ({ id, method, params, assetIds, adoptedRecommendation })) };
+          const cfg = getAiConfig();
+          if (!cfg) throw new AppError(422, "配置模型后可汇总已完成的分析。");
+          const generated = await runTask(cfg, "analysis_summarize", JSON.stringify(evidence));
+          const summary = String((generated.value as { summary?: string })?.summary ?? "").trim().slice(0, 6000);
+          if (!summary) throw new AppError(422, "模型没有生成可用的摘要，请重试。");
+          const receipt = await commitState(async (latest) => {
+            const current = latest.analysisTasks.find((entry) => entry.id === taskId);
+            if (!current || current.updatedAt !== task.updatedAt) throw new AppError(409, "分析结果已更新，请重新汇总。");
+            let next = latest;
+            const outputTables: string[] = [];
+            for (const run of runs.filter((item) => item.rows.length)) {
+              const result = kernelResultTable(next, current, run);
+              next = result.state; outputTables.push(result.table.id);
+            }
+            const asset = makeAsset("result", task.title + " · 分析汇总.json", JSON.stringify({
+              format:"locus-analysis-summary/1", ...evidence, outputTables, summary, model: cfg.model, raw: generated.raw,
+            }, null, 2), task.topicId);
+            const output = { assetId: asset.id, at: asset.createdAt, snapshotHash: evidence.snapshotHash };
+            next = { ...next, assets: [...next.assets, asset], analysisTasks: next.analysisTasks.map((entry) => entry.id === current.id
+              ? { ...entry, analysisOutputs: [...(entry.analysisOutputs ?? []), output], updatedAt: asset.createdAt } : entry) };
+            await store.save(next); state = next;
+            return output;
+          });
+          send(res, 200, {ok:true, ...receipt}); return;
+        }
+        const kernelPath = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/kernel$/);
+        if (kernelPath) {
+          const taskId = decodeURIComponent(kernelPath[1]);
+          const base = state;
+          const task = base.analysisTasks.find((t) => t.id === taskId);
+          if (!task) throw new AppError(404, "分析任务不存在。");
+          if (runningKernels.has(taskId) || runningKernels.size >= 2) throw new AppError(409, "内核正在运行，请稍后再试。");
+          const selected = body.selection ? validateWorkspaceSelection(base, task, body.selection as Parameters<typeof validateWorkspaceSelection>[2]) : undefined;
+          if (selected?.stale.length) throw new AppError(409, "数据版本已变化，请重新核对。");
+          const picked = selected ? { ...task, subquestionId: selected.subquestionId, core: selected.core, optional: selected.optional } : task;
+          if (!picked.subquestionId) throw new AppError(422, "先选定研究子问题。");
+          const purpose = String(body.purpose ?? task.snapshot?.purpose ?? picked.title).trim();
+          const snapshot = buildSnapshot(base, picked, purpose, "Python", "kernel-run/v1", analysisTableProfile(base, picked));
+          const spec = body.spec ?? task.recommendation?.methods.find((m) => m.kernel)?.kernel;
+          if (typeof body.sourceHash === "string" && previewKernelScript(base, picked, spec).sourceHash !== body.sourceHash) {
+            throw new AppError(409, "源数据已变化，请重新生成脚本。");
+          }
+          runningKernels.add(taskId);
+          const execute = async (report?: (stage: "table" | "python") => void) => {
+            try {
+            const run = await buildKernelRun(base, picked, snapshot, spec, report);
+            await commitState(async (latest) => {
+              const current = latest.analysisTasks.find((t) => t.id === taskId);
+              if (!current) throw new AppError(404, "分析任务已移除。");
+              const source = latest.tables.find((t) => t.id === run.source.tableId);
+              if (source?.revision !== run.source.revision) throw new AppError(409, "运行期间数据改版，请确认新版后重试。");
+              const next = { ...latest, analysisTasks: latest.analysisTasks.map((t) => t.id === taskId
+                ? { ...t, kernelRuns: [...(t.kernelRuns ?? []), run], updatedAt: run.at } : t) };
+              await store.save(next); state = next;
+            });
+            return run;
+            } finally { runningKernels.delete(taskId); }
+          };
+          if (body.background !== true) {
+            send(res, 200, { ok: true, run: await execute() }); return;
+          }
+          const id = `kernel_${randomUUID()}`;
+          const job: Job = { id, status: "running", done: 0, total: 3, message: "读取数据表", topicId: task.topicId };
+          jobs.set(id, job);
+          void execute((stage) => {
+            job.stage = stage; job.done = stage === "table" ? 1 : 2;
+            job.message = stage === "table" ? "已读入表格" : "Python 正在处理";
+          }).then(() => { job.stage = "result"; job.done = 3; job.status = "done"; job.message = "图表已生成"; },
+            (error) => { job.status = "error"; job.error = error.message; });
+          send(res, 202, { ok: true, jobId: id }); return;
         }
         const atResult = path.match(/^\/api\/analysis\/tasks\/([^/]+)\/result$/);
         if (atResult) {
           const taskId = decodeURIComponent(atResult[1]);
           const task = state.analysisTasks.find((t) => t.id === taskId);
           if (!task) { send(res, 404, { error: `分析任务不存在：${taskId}` }); return; }
-          const attachments = (body.attachments ?? []) as { name?: unknown; content?: unknown }[];
+          const attachments = (body.attachments ?? []) as { name?: unknown; content?: unknown; dataBase64?: unknown }[];
           const assetIds: string[] = [];
           // 多实体一笔提交：先在局部累积，保存成功后才整体发布（失败不发布任何一半）。
           let next = state;
           for (const att of attachments) {
+            if (typeof att.dataBase64 === "string") {
+              const name = String(att.name ?? "");
+              const bytes = Buffer.from(att.dataBase64, "base64");
+              const parsed = await parseBytes(bytes, name);
+              if (!["pdf", "xlsx", "docx"].includes(parsed.format) || parsed.status === "failed") throw new AppError(422, parsed.unknowns[0]?.message ?? "结果附件格式有误。");
+              const saved = originals.save(bytes, name);
+              const asset = makeBinaryAsset({ kind: "result", name, originalId: saved.id, mediaType: saved.mediaTypeGuess,
+                byteLength: saved.byteLength, hash: saved.hash, summary: parsedSummaryText(parsed), topicId: task.topicId });
+              next = { ...next, assets: [...next.assets, asset] };
+              assetIds.push(asset.id);
+              continue;
+            }
             const r = archiveResultFile(next, { name: String(att.name ?? ""), content: String(att.content ?? ""), topicId: task.topicId });
             next = r.state; assetIds.push(r.asset.id);
           }
@@ -1678,6 +2158,12 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
           await store.save(r.state); state = r.state;
           send(res, 200, { ok: true, chatId: r.chat.id }); return;
         }
+        const chatScope = path.match(/^\/api\/chats\/([^/]+)\/scope$/);
+        if (chatScope) {
+          const next = setChatScope(state, decodeURIComponent(chatScope[1]), body.scope);
+          await store.save(next); state = next;
+          send(res, 200, { ok: true }); return;
+        }
         const chatSend = path.match(/^\/api\/chats\/([^/]+)\/send$/);
         if (chatSend) {
           const cfg = getAiConfig();
@@ -1725,13 +2211,50 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
       else send(res, 500, { error: (err as Error).message ?? "内部错误" });
     }
   };
-  return createServer((req: IncomingMessage, res: ServerResponse) => {
+  const exercises = new Map<string, { server: ReturnType<typeof createServer>; touched: number }>();
+  return createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const exerciseRoute = url.pathname.match(/^\/api\/exercises\/([0-9a-f-]{36})(\/api\/.*)$/);
+    if (req.method === "POST" && url.pathname === "/api/exercises") {
+      req.resume();
+      if (!opts.exerciseSeed) { send(res, 503, { error: "在线体验暂未配置。" }); return; }
+      const at = Date.now();
+      for (const [id, session] of exercises) if (at - session.touched > 2 * 60 * 60 * 1000) exercises.delete(id);
+      if (exercises.size >= 32) { send(res, 503, { error: "体验人数已满，请稍后再打开。" }); return; }
+      const id = randomUUID();
+      try {
+        const isolated = new MemoryStore();
+        await isolated.save(opts.exerciseSeed);
+        const server = await createApp(isolated, { exercise: true, showcase: opts.showcase });
+        exercises.set(id, { server, touched: at });
+        send(res, 201, { id });
+      } catch { send(res, 503, { error: "体验课题暂时无法打开。" }); }
+      return;
+    }
+    if (exerciseRoute) {
+      const session = exercises.get(exerciseRoute[1]);
+      const path = exerciseRoute[2];
+      if (!session) { send(res, 404, { error: "这次体验已结束，请重新进入。" }); return; }
+      if (/^\/api\/(?:ai\/(?!(?:status|tasks)$)|restore(?:\/|$)|export(?:\/|$))/.test(path)) {
+        send(res, 403, { error: "体验课题无法操作此设置。" }); return;
+      }
+      session.touched = Date.now();
+      res.setHeader("Cache-Control", "no-store");
+      req.url = path + url.search;
+      session.server.emit("request", req, res);
+      return;
+    }
     const m = req.method ?? "GET";
+    const observed = () => observeAiTasks(trackAi, () => handle(req, res));
     // 只读请求直接读已提交 state（GET 不落库、不排队）；写请求串行进入单提交边界。
-    if (m === "GET" || m === "HEAD" || m === "OPTIONS") { void handle(req, res); return; }
-    // 失败块重试要调模型：合同禁止队列内网络调用，故该路由不入队，其写入仍经 commitState。
-    if (m === "POST" && /^\/api\/knowledge\/jobs\/[^/]+\/retry-chunk$/.test(new URL(req.url ?? "/", "http://localhost").pathname)) { void handle(req, res); return; }
-    void commitState(() => handle(req, res));
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS") { void observed(); return; }
+    // 模型调用、Python 运行在队列外执行；这些路由的写入自行通过 commitState。
+    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    if (m === "POST" && (path === "/api/import/scan-page" || /^\/api\/knowledge\/jobs\/[^/]+\/retry-chunk$/.test(path) ||
+        /^\/api\/executions\/[^/]+\/record-form(?:\/(?:entries|batch|map))?$/.test(path) ||
+        /^\/api\/research-databases\/[^/]+\/draft$/.test(path) ||
+        /^\/api\/analysis\/tasks\/[^/]+\/(?:kernel|kernel-plan|assemble)$/.test(path))) { void observed(); return; }
+    void commitState(observed);
   });
 }
 
@@ -1739,7 +2262,20 @@ export async function createApp(store: Store, opts: { aiConfigPath?: string; ori
 import { pathToFileURL } from "node:url";
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const store = new JsonFileStore(DATA_PATH);
-  const app = await createApp(store, { aiConfigPath: AI_CONFIG_PATH, originalRoot: join(dirname(DATA_PATH), "originals") });
+  const seedPath = process.env.LOCUS_EXERCISE_SEED ?? resolve(HERE, "..", "locus-site", "demo-data", "snapshot", "state.json");
+  let exerciseSeed = existsSync(seedPath) ? await new JsonFileStore(seedPath).loadStrict() : undefined;
+  const showcasePath = join(dirname(seedPath), "showcase.json");
+  let showcase: PublicShowcase | undefined;
+  if (exerciseSeed && existsSync(showcasePath)) {
+    const pack = JSON.parse(readFileSync(showcasePath, "utf8")) as PublicShowcase;
+    const imageFile = resolve(dirname(seedPath), "..", pack.record.imagePath);
+    if (pack.topicId === exerciseSeed.topics[0]?.id && pack.record.imagePath === "originals/darwin-ocr-demo.png" && existsSync(imageFile)) {
+      const image = { ...pack.record.image, text: "data:image/png;base64," + readFileSync(imageFile).toString("base64") };
+      showcase = { ...pack, record: { ...pack.record, image } };
+      exerciseSeed = { ...exerciseSeed, assets: [...exerciseSeed.assets, image] };
+    }
+  }
+  const app = await createApp(store, { aiConfigPath: AI_CONFIG_PATH, originalRoot: join(dirname(DATA_PATH), "originals"), exerciseSeed, showcase });
   app.listen(PORT, "127.0.0.1", () => {
     const d = describeConfig(getAiConfig());
     console.log(`LOCUS dev server: http://127.0.0.1:${PORT}  (data: ${DATA_PATH})`);

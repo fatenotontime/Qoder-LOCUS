@@ -3,7 +3,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeLanes, timeLabel } from "../public/lib/lanes.js";
+import { computeLanes, timeLabel, formatDiagramDuration } from "../public/lib/lanes.js";
 import { createProtocol, editProtocol } from "../services/experiment.ts";
 import { emptyState } from "../store.ts";
 import { createTopic } from "../services/app.ts";
@@ -28,6 +28,15 @@ test("未知时长不按零累计：其后偏移为下界 t≥；已知总时长
   assert.equal(L.unknownCount, 1);
   assert.equal(timeLabel(10, false), "t≈10min");
   assert.equal(timeLabel(15, true), "t≥15min");
+});
+
+test("秒级时长与浮点偏移用紧凑单位显示，并保留未知前序的下界", () => {
+  assert.equal(formatDiagramDuration(5 / 60), "5s");
+  assert.equal(formatDiagramDuration(0.5), "30s");
+  assert.equal(formatDiagramDuration(1.5), "1min 30s");
+  assert.equal(formatDiagramDuration(40320), "28 天");
+  assert.equal(timeLabel(5 / 60 + 0.5, true), "t≥35s");
+  assert.equal(timeLabel(35.009 / 60, true), "t≥35s");
 });
 
 test("锚点支路：泳道 spans 分叉后一步至汇合前一步；无锚点横跨全程并明示", () => {

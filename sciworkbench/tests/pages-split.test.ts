@@ -8,7 +8,7 @@ import { refLabel, topicObjects } from "../public/lib/refs.js";
 
 test("pages/knowledge 与 pages/analysis 可在 node 下导入并导出渲染/绑定函数", async () => {
   const k = await import("../public/lib/pages/knowledge.js");
-  for (const fn of ["knowledgeLeftHtml", "knowledgeWorkspaceHtml", "knowledgeQueueHtml", "renderKnowledgeForm", "bindKnowledge"]) {
+  for (const fn of ["knowledgeWorkspaceHtml", "knowledgeReviewPaper", "renderKnowledgeForm", "bindKnowledge"]) {
     assert.equal(typeof k[fn], "function", `knowledge.${fn}`);
   }
   const a = await import("../public/lib/pages/analysis.js");

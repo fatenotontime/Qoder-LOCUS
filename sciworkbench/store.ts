@@ -33,6 +33,10 @@ export interface RevisionEntry {
 
 /** 一条原始素材（导入的文献摘录或实验数据文件）。原件**完整保存**；超限直接拒绝，不截断。 */
 export interface AssetRecord {
+  readonly parseStatus?: string;
+  readonly executionId?: string;
+  readonly transcriptOf?: { assetId: string; page: number; model: string; raw: string };
+  readonly documentBlocks?: { start: number; end: number; origin: import("./services/import-formats/contracts.ts").BlockOrigin }[];
   readonly id: string;
   readonly kind: "literature" | "measurement" | "image" | "protocol" | "result";
   readonly name: string;
@@ -198,6 +202,8 @@ export interface ColumnMeta {
  * 不把每个单元格变成一张逐项表单。
  */
 export interface MeasurementTableRecord {
+  readonly executionId?: string;
+  readonly kernelRun?: { taskId: string; runId: string };
   readonly id: string;
   readonly assetId: string;
   readonly name: string;
@@ -230,6 +236,14 @@ export interface TopicRecord {
 // ── 4C：方案 / 模板 / 执行 / 样品 / 测量 / 影响 / OCR ────────
 
 /** 方案步骤：相对时间（分钟，可估计）、必要支路、观察终点。 */
+export interface ProtocolRecordField {
+  readonly label: string;
+  readonly type: "text" | "number" | "interval" | "choice";
+  readonly unit: string;
+  readonly options: string[];
+  readonly aliases: string[];
+}
+
 export interface ProtocolStep {
   readonly id: string;
   readonly op: string;
@@ -250,6 +264,8 @@ export interface ProtocolStep {
   readonly branchFrom?: string | null;
   readonly mergeInto?: string | null;
   readonly observeEnd: string;
+  /** Proposed observations carried from a plan revision into execution, without measured values. */
+  readonly recordFields?: ProtocolRecordField[];
 }
 
 /** 时长来源判定（含旧数据推导）：显式 durationSource 优先，否则按 estimated/durationMin 推导。 */
@@ -325,6 +341,9 @@ export interface ExecutionPreparation {
 }
 
 export interface ExecutionRecord {
+  readonly proposedRecordForm?: { id: string; baseHash: string; conditions: string; form: import("./services/record-form.ts").RecordForm };
+  readonly recordOutputs?: import("./services/record-form.ts").RecordOutput[];
+  readonly recordForm?: import("./services/record-form.ts").RecordForm;
   readonly id: string;
   readonly topicId: string;
   readonly protocolId: string;
@@ -359,6 +378,9 @@ export interface SampleStateEntry {
   readonly handling: string;
   readonly use: string;
   readonly note: string;
+  readonly location?: string;
+  readonly storageConditions?: string;
+  readonly occurredAt?: string;
 }
 
 export interface SampleRecord {
@@ -430,6 +452,7 @@ export interface OcrRecord {
   readonly extraction: "ai" | "manual";
   readonly rawText: string;
   readonly fields: Record<string, string>;
+  readonly regions?: Record<string, [number, number, number, number]>;
   readonly unknowns: string[];
   readonly status: "draft" | "confirmed";
   readonly revision: number;
@@ -475,6 +498,7 @@ export interface ContextSnapshot {
   readonly promptVersion: string;
   readonly hash: string;
   readonly fragments: ContextFragment[];
+  readonly dataProfile?: unknown;
 }
 
 export interface MethodRecommendation {
@@ -483,6 +507,8 @@ export interface MethodRecommendation {
   readonly rationale: string;
   readonly expectedArtifacts: string[];
   readonly acceptanceItems: string[];
+  readonly steps?: string[];
+  readonly kernel?: import("./services/kernel.ts").KernelSpec;
 }
 
 export interface AnalysisRecommendation {
@@ -501,6 +527,8 @@ export interface AnalysisTaskRecord {
   readonly optional: { ref: ObjectRef; included: boolean }[];
   readonly snapshot?: ContextSnapshot;
   readonly recommendation?: AnalysisRecommendation;
+  readonly kernelRuns?: import("./services/kernel.ts").KernelRun[];
+  readonly analysisOutputs?: { assetId: string; at: string; snapshotHash: string }[];
   readonly resultIds: string[];
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -611,6 +639,7 @@ export interface LocusState {
   readonly chats: ChatSessionRecord[];
   /** 知识命名空间（合同 §4）。空库为各集合空数组。 */
   readonly knowledge: KnowledgeState;
+  readonly researchDatabases?: import("./services/research-database.ts").ResearchDatabase[];
 }
 
 export const STATE_VERSION = 9;
@@ -702,6 +731,7 @@ export class JsonFileStore implements Store {
           paperId: c.paperId ?? paperOfAsset.get(c.assetId),
         })),
         tables: p.tables ?? [],
+        ...(p.researchDatabases && { researchDatabases: p.researchDatabases }),
         adoptions: p.adoptions ?? [],
         mappings: p.mappings ?? [],
         comparisons: p.comparisons ?? [],

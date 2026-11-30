@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type {
-  LocusState, ProtocolRecord, ProtocolStep, ProtocolRevisionSnapshot, RecordTemplateRecord,
+  LocusState, ProtocolRecord, ProtocolStep, ProtocolRevisionSnapshot, ProtocolRecordField, RecordTemplateRecord,
   ExecutionRecord, ExecEvent, SampleRecord, SampleStateEntry, MeasurementRecord,
   ImpactRecord, ImpactItem, OcrRecord, RevisionEntry, AssetRecord,
 } from "../store.ts";
@@ -37,6 +37,24 @@ export interface ProtocolInput {
   sourceFragments?: string[];
 }
 
+export function cleanRecordField(input: unknown): ProtocolRecordField | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const field = input as Record<string, unknown>;
+  const text = (value: unknown, max: number) => typeof value === "string" ? value.trim().slice(0, max) : "";
+  const list = (value: unknown, count: number, max: number) =>
+    Array.isArray(value) ? [...new Set(value.map((item) => text(item, max)).filter(Boolean))].slice(0, count) : [];
+  const label = text(field.label, 75);
+  const type = field.type ?? "text";
+  if (!label || (type !== "text" && type !== "number" && type !== "interval" && type !== "choice")) return;
+  const options = type === "choice" ? list(field.options, 10, 45) : [];
+  if (type === "choice" && options.length < 2) return;
+  return {
+    label, type, options,
+    unit: type === "number" || type === "interval" ? text(field.unit, 24) : "",
+    aliases: list(field.aliases, 8, 65),
+  };
+}
+
 function cleanSteps(steps: unknown): ProtocolStep[] {
   if (!Array.isArray(steps)) throw new AppError(422, "steps 必须是数组。");
   return steps.map((s, i) => {
@@ -65,6 +83,7 @@ function cleanSteps(steps: unknown): ProtocolStep[] {
     if (o.params && typeof o.params === "object") {
       for (const [k, v] of Object.entries(o.params as Record<string, unknown>)) params[str(k)] = str(v);
     }
+    const recordFields = Array.isArray(o.recordFields) ? o.recordFields.slice(0, 20).map(cleanRecordField).filter((field) => field !== undefined) : [];
     return {
       id: str(o.id) || `step_${randomUUID()}`,
       op,
@@ -80,6 +99,7 @@ function cleanSteps(steps: unknown): ProtocolStep[] {
       branchFrom: str(o.branchFrom) || null,
       mergeInto: str(o.mergeInto) || null,
       observeEnd: str(o.observeEnd),
+      ...(recordFields.length && { recordFields }),
     };
   });
 }
@@ -158,7 +178,7 @@ export interface ProtocolPatch {
   criteria?: string;
   unknowns?: string[];
   sourceFragments?: string[];
-  reason: string;
+  reason?: string;
 }
 
 /** 编辑方案 → 追加新整版快照；旧 revision 不动（已固定的引用不受影响）。 */
@@ -166,7 +186,6 @@ export function editProtocol(state: LocusState, id: string, patch: ProtocolPatch
   const cur = state.protocols.find((p) => p.id === id);
   if (!cur) throw new AppError(404, `方案不存在：${id}`);
   const reason = str(patch.reason);
-  if (!reason) throw new AppError(422, "修改方案必须填写原因。");
   const prev = cur.revisions[cur.revisions.length - 1];
   const nextInput: ProtocolInput = {
     topicId: cur.topicId,
@@ -192,7 +211,7 @@ export function editProtocol(state: LocusState, id: string, patch: ProtocolPatch
   let next: LocusState = { ...state, protocols: state.protocols.map((p) => (p.id === id ? protocol : p)) };
   next = registerImpact(next, {
     topicId: cur.topicId,
-    change: { entityKind: "protocol", entityId: id, revision: protocol.revision, summary: `方案修订 r${protocol.revision}：${reason}` },
+    change: { entityKind: "protocol", entityId: id, revision: protocol.revision, summary: `方案修订 r${protocol.revision}${reason ? "：" + reason : ""}` },
     prevSteps: prev.steps,
     nextSteps: snap.steps,
     aiConfigured: getAiConfig() !== null,
@@ -460,13 +479,12 @@ export interface EventInput {
   actual?: { amount?: string; durationMin?: number; order?: number };
   at?: string;
   backfilled?: boolean;
+  /** 行保存幂等键（由界面按执行 ID＋步骤 ID 生成）：同一执行内同键只追加一次（重试重放）。 */
+  dedupeKey?: string;
 }
 
-export function appendEvent(state: LocusState, execId: string, input: EventInput): { state: LocusState; execution: ExecutionRecord } {
-  const cur = state.executions.find((e) => e.id === execId);
-  if (!cur) throw new AppError(404, `执行不存在：${execId}`);
-  if ((cur.phase ?? "recording") === "preparing") throw new AppError(422, "本次执行快照未确认：先在准备稿中确认，再补记录（准备≠已做实验）。");
-  if (cur.status === "done") throw new AppError(422, "执行已结束，不能再追加事件。");
+/** 校验单个事件输入（不落库）：返回规范化事件体；绑定/取消/取消挂起均在此拒绝，任何一条不合规都不追加。 */
+function buildEvent(cur: ExecutionRecord, state: LocusState, input: EventInput): ExecEvent {
   const text = str(input.text);
   if ((input.kind === "note" || input.kind === "deviation") && !text) throw new AppError(422, "备注/偏差必须写明内容。");
   if (input.kind === "step") {
@@ -481,7 +499,7 @@ export function appendEvent(state: LocusState, execId: string, input: EventInput
     actual.durationMin = d;
   }
   if (input.actual?.order !== undefined) actual.order = Number(input.actual.order);
-  const event: ExecEvent = {
+  return {
     id: `ev_${randomUUID()}`,
     at: str(input.at) || now(),
     recordedAt: now(),
@@ -493,8 +511,26 @@ export function appendEvent(state: LocusState, execId: string, input: EventInput
     revision: 1,
     history: [],
   };
-  const execution: ExecutionRecord = { ...cur, events: [...cur.events, event], updatedAt: now() };
-  return { state: { ...state, executions: state.executions.map((e) => (e.id === execId ? execution : e)) }, execution };
+}
+
+/**
+ * 一次提交追加一组事件（§7 行保存：实际步骤与偏差同笔进入）。
+ * 先整体校验再整体追加：任一条不合规即拒绝，不产生半写。
+ */
+export function appendEvents(state: LocusState, execId: string, inputs: EventInput[]): { state: LocusState; execution: ExecutionRecord; appended: ExecEvent[] } {
+  const cur = state.executions.find((e) => e.id === execId);
+  if (!cur) throw new AppError(404, `执行不存在：${execId}`);
+  if ((cur.phase ?? "recording") === "preparing") throw new AppError(422, "本次执行快照未确认：先在准备稿中确认，再补记录（准备≠已做实验）。");
+  if (cur.status === "done") throw new AppError(422, "执行已结束，不能再追加事件。");
+  if (!inputs.length) throw new AppError(422, "本次保存没有可追加的事件。");
+  const appended = inputs.map((input) => buildEvent(cur, state, input));
+  const execution: ExecutionRecord = { ...cur, events: [...cur.events, ...appended], updatedAt: now() };
+  return { state: { ...state, executions: state.executions.map((e) => (e.id === execId ? execution : e)) }, execution, appended };
+}
+
+export function appendEvent(state: LocusState, execId: string, input: EventInput): { state: LocusState; execution: ExecutionRecord } {
+  const r = appendEvents(state, execId, [input]);
+  return { state: r.state, execution: r.execution };
 }
 
 /** 记录层原位编辑：留历史；改实际数值须原因；不触碰源方案。 */
@@ -613,9 +649,17 @@ export async function pauseAssist(cfg: AiConfig, state: LocusState, execId: stri
 
 // ── 样品 / 分样 / 测量（TOP04/TOP05）─────────────────────────
 
+function sampleOccurredAt(value?: string): string | undefined {
+  if (!value) return undefined;
+  if (!/T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$/.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new AppError(422, "样品时间需包含日期、时间和时区。");
+  }
+  return new Date(value).toISOString();
+}
+
 export function createSample(
   state: LocusState,
-  input: { topicId: string; executionId?: string; shortName: string; displayName?: string; origin?: "user" | "public" | "reconstructed"; amount: { value: string; unit: string; estimated?: boolean }; handling?: string; use?: string; note?: string },
+  input: { topicId: string; executionId?: string; shortName: string; displayName?: string; origin?: "user" | "public" | "reconstructed"; amount: { value: string; unit: string; estimated?: boolean }; handling?: string; use?: string; note?: string; location?: string; storageConditions?: string; occurredAt?: string },
 ): { state: LocusState; sample: SampleRecord } {
   requireTopic(state, input.topicId);
   const shortName = str(input.shortName);
@@ -624,6 +668,7 @@ export function createSample(
     throw new AppError(409, `同课题下短号已存在：${shortName}（短号须唯一，避免引用歧义）。`);
   }
   if (input.executionId && !state.executions.some((e) => e.id === input.executionId)) throw new AppError(404, `执行不存在：${input.executionId}`);
+  if (input.executionId && !state.executions.some((e) => e.id === input.executionId && e.topicId === input.topicId)) throw new AppError(422, "来源执行不属于此课题。");
   const value = str(input.amount?.value);
   if (!value) throw new AppError(422, "样品用量不能为空（可标估计）。");
   // 重构执行下的样品不能标成本地样品：来源性质随执行继承。
@@ -640,6 +685,7 @@ export function createSample(
       revision: 1, at: now(),
       amount: { value, unit: str(input.amount?.unit), estimated: input.amount?.estimated === true },
       handling: str(input.handling), use: str(input.use), note: str(input.note),
+      location: str(input.location), storageConditions: str(input.storageConditions), occurredAt: sampleOccurredAt(input.occurredAt),
     }],
     createdAt: now(),
   };
@@ -649,7 +695,7 @@ export function createSample(
 export function addSampleState(
   state: LocusState,
   sampleId: string,
-  input: { amount: { value: string; unit: string; estimated?: boolean }; handling?: string; use?: string; note?: string },
+  input: { amount: { value: string; unit: string; estimated?: boolean }; handling?: string; use?: string; note?: string; location?: string; storageConditions?: string; occurredAt?: string },
 ): { state: LocusState; sample: SampleRecord } {
   const cur = state.samples.find((s) => s.id === sampleId);
   if (!cur) throw new AppError(404, `样品不存在：${sampleId}`);
@@ -659,6 +705,8 @@ export function addSampleState(
     revision: cur.states.length + 1, at: now(),
     amount: { value, unit: str(input.amount?.unit), estimated: input.amount?.estimated === true },
     handling: str(input.handling), use: str(input.use), note: str(input.note),
+    location: input.location === undefined ? cur.states.at(-1)?.location : str(input.location),
+    storageConditions: input.storageConditions === undefined ? cur.states.at(-1)?.storageConditions : str(input.storageConditions), occurredAt: sampleOccurredAt(input.occurredAt),
   };
   const sample: SampleRecord = { ...cur, states: [...cur.states, entry] };
   let next: LocusState = { ...state, samples: state.samples.map((s) => (s.id === sampleId ? sample : s)) };
@@ -998,7 +1046,17 @@ export async function runOcr(cfg: AiConfig, asset: AssetRecord): Promise<{ ocrs:
     if (o.fields && typeof o.fields === "object") {
       for (const [k, v] of Object.entries(o.fields as Record<string, unknown>)) fields[str(k)] = str(v);
     }
-    return newOcr(asset.id, str(o.rawText), fields, Array.isArray(o.unknowns) ? o.unknowns.map(str).filter(Boolean) : [], "ai");
+    const ocr = newOcr(asset.id, str(o.rawText), fields, Array.isArray(o.unknowns) ? o.unknowns.map(str).filter(Boolean) : [], "ai");
+    const regions: NonNullable<OcrRecord["regions"]> = {};
+    if (o.regions && typeof o.regions === "object") {
+      for (const [key, bounds] of Object.entries(o.regions)) {
+        if (!Object.hasOwn(fields, key) || !Array.isArray(bounds) || bounds.length !== 4 ||
+            bounds.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 100)) continue;
+        const [x, y, w, h] = bounds;
+        if (w > 0 && h > 0 && x + w <= 100 && y + h <= 100) regions[key] = [x, y, w, h];
+      }
+    }
+    return Object.keys(regions).length ? { ...ocr, regions } : ocr;
   });
   if (ocrs.length === 0) throw new AiError("识别结果为空。");
   return { ocrs, raw, model: cfg.model };

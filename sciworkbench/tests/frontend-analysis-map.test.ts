@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { contextMapHtml } from "../public/lib/pages/analysis.js";
+import { referenceMapHtml } from "../public/lib/pages/analysis.js";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ANALYSIS_SRC = readFileSync(`${HERE}/../public/lib/pages/analysis.js`, "utf8");
@@ -39,7 +39,7 @@ const MAP = {
 };
 
 test("item4 地图节点/边只来自后端 map（不补造），采用入口按真实状态", () => {
-  const html = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
+  const html = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
   assert.match(html, /上下文地图（只读）/);
   assert.match(html, /卡一/);
   assert.match(html, /节点 4 · 关系 1/); // 计数恒等于后端 map 的 nodes/edges
@@ -50,7 +50,7 @@ test("item4 地图节点/边只来自后端 map（不补造），采用入口按
 });
 
 test("item4 勾选式旧路径已移除：渲染不再含锁定清单/勾选框/保存候选按钮", () => {
-  const html = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
+  const html = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
   assert.equal(html.includes("cand-toggle"), false);
   assert.equal(html.includes("cand-save"), false);
   assert.equal(html.includes("保存候选选择"), false);
@@ -59,14 +59,13 @@ test("item4 勾选式旧路径已移除：渲染不再含锁定清单/勾选框/
   assert.equal((html.match(/type="checkbox"/g) ?? []).length, 0); // 地图里不再有勾选层
 });
 
-test("item4 勾选式旧路径已移除：源码不再绑定 #cand-save、无 cand-toggle、不再走前端 setTaskCandidates", () => {
-  assert.equal(ANALYSIS_SRC.includes("cand-toggle"), false);
-  assert.equal(ANALYSIS_SRC.includes("cand-save"), false);
-  assert.equal(ANALYSIS_SRC.includes("setTaskCandidates"), false);
+test("引用关系由已存在的后端地图接口加载", () => {
+  assert.match(ANALYSIS_SRC, /const data = await api\.contextMap\(task\.id\)/);
+  assert.match(ANALYSIS_SRC, /referenceMapHtml\(ctx\.getState\(\)/);
 });
 
 test("item4 采用按钮只对 adoptable 节点：不可采用卡不给「采用」按钮", () => {
-  const html = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
+  const html = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
   // c3（adoptable:false）那一行不得出现「采用」按钮
   const c3Row = html.split("card:c3")[1].split("</li>")[0];
   assert.equal(c3Row.includes(">采用<"), false);
@@ -75,22 +74,22 @@ test("item4 采用按钮只对 adoptable 节点：不可采用卡不给「采用
 });
 
 test("item4 无子问题 → 不渲染采用按钮（采用必须有子问题）", () => {
-  const html = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, { ...task, subquestionId: undefined });
+  const html = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, { ...task, subquestionId: undefined });
   assert.equal(html.includes("an-adopt"), false);
 });
 
 test("item4 地图未就绪/失败 → 明确提示，不伪装成功", () => {
-  const unwired = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "unwired", key: "k", dirty: false } }, task);
+  const unwired = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "unwired", key: "k", dirty: false } }, task);
   assert.match(unwired, /地图接口未就绪/);
-  const err = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "error", key: "k", dirty: false, message: "boom" } }, task);
+  const err = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "error", key: "k", dirty: false, message: "boom" } }, task);
   assert.match(err, /地图暂不可用/);
-  const loading = contextMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "loading", key: "k", dirty: false } }, task);
+  const loading = referenceMapHtml(state, { nav: "analysis", taskId: "at1", anMap: { status: "loading", key: "k", dirty: false } }, task);
   assert.match(loading, /地图加载中/);
 });
 
 test("item4 撤回采用后按真实状态呈现：排除卡标「已排除」而非「已采用」", () => {
   const excluded = { ...state, adoptions: [{ id: "ad2", cardId: "c1", subquestionId: "q1", decision: "exclude", reason: "与本研究口径不符" }] };
-  const html = contextMapHtml(excluded, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
+  const html = referenceMapHtml(excluded, { nav: "analysis", taskId: "at1", anMap: readyMap(MAP) }, task);
   assert.match(html, /已排除/); // c1 现为排除态
   assert.equal(html.includes("已采用"), false); // 不得再把排除卡当作已采用
 });

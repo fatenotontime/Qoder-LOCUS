@@ -26,7 +26,8 @@ const SUPPLEMENT_CAP = 4000;
 export interface KnowledgeRunInput {
   paperId: string;
   attachmentIds: string[];
-  purpose: string;
+  purpose?: string;
+  scopeNote?: string;
   topicId?: string;
   subquestionId?: string;
   idempotencyKey: string;
@@ -61,11 +62,9 @@ function findSupplements(chunkText: string, chunkStart: number, chunkEnd: number
 
 // ── 准备：严格校验＋冻结 run 输入（T06）──────────────────────
 
-export function prepareKnowledgeRun(state: LocusState, input: KnowledgeRunInput): { run: ExtractionRunRecord; assets: AssetRecord[]; inputHash: string } {
+export function prepareKnowledgeRun(state: LocusState, input: KnowledgeRunInput, chunkSize?: number): { run: ExtractionRunRecord; assets: AssetRecord[]; inputHash: string } {
   const paper = state.papers.find((p) => p.id === input.paperId);
   if (!paper) throw new AppError(404, `论文条目不存在：${input.paperId}`);
-  const purpose = String(input.purpose ?? "").trim();
-  if (!purpose) throw new AppError(422, "请写明研究目的：知识提取围绕具体研究问题，不是无目的拆文本。");
   const ids = input.attachmentIds;
   if (!Array.isArray(ids) || ids.length === 0) throw new AppError(422, "附件须显式选择（非空数组）；「全部」由界面展开为具体附件，不接受空/缺省解释为全选。");
   if (new Set(ids).size !== ids.length) throw new AppError(422, "附件选择含重复 ID。");
@@ -82,19 +81,26 @@ export function prepareKnowledgeRun(state: LocusState, input: KnowledgeRunInput)
   });
   const topicId = input.topicId ? String(input.topicId) : undefined;
   const subquestionId = input.subquestionId ? String(input.subquestionId) : undefined;
-  if (topicId && !state.topics.some((t) => t.id === topicId)) throw new AppError(404, `课题不存在：${topicId}`);
+  const topic = state.topics.find((t) => t.id === topicId);
+  let questionText = topic?.researchQuestion?.trim();
+  if (topicId && !topic) throw new AppError(404, `课题不存在：${topicId}`);
   if (subquestionId) {
     if (!topicId) throw new AppError(422, "指定子问题须同时指定所属课题。");
     const q = state.subquestions.find((x) => x.id === subquestionId);
     if (!q) throw new AppError(404, `子问题不存在：${subquestionId}`);
+    questionText = q.question.trim();
     if (q.topicId !== topicId) throw new AppError(422, "子问题不属于该课题。");
   }
+  const scopeNote = String(input.scopeNote ?? "").trim();
+  const legacyPurpose = String(input.purpose ?? "").trim();
+  const purpose = [legacyPurpose || questionText, scopeNote].filter(Boolean).join("\n");
+  if (!(legacyPurpose || questionText)) throw new AppError(422, "请选择研究问题或填写提取目的。");
   const idempotencyKey = String(input.idempotencyKey ?? "").trim();
   if (!idempotencyKey) throw new AppError(422, "缺少幂等键 idempotencyKey（由界面生成，网络重试时复用）。");
 
   const chunks: ExtractionChunk[] = [];
   for (const asset of assets) {
-    const spans = chunkTextSpans(asset.text);
+    const spans = chunkTextSpans(asset.text, chunkSize);
     if (spans.length === 0) throw new AppError(422, `附件 ${asset.name} 正文为空。`);
     if (spans.length > MAX_CHUNKS_PER_ASSET) throw new AppError(422, `附件 ${asset.name} 过长：需分 ${spans.length} 块，超过上限 ${MAX_CHUNKS_PER_ASSET} 块。请缩小选择范围。`);
     const ref = currentSourceRef(state, "asset", asset.id);
@@ -123,7 +129,7 @@ export function prepareKnowledgeRun(state: LocusState, input: KnowledgeRunInput)
     id: `kr_${randomUUID()}`, idempotencyKey, inputHash,
     paperRef: currentSourceRef(state, "paper", paper.id)!,
     attachmentRefs: assets.map((a) => currentSourceRef(state, "asset", a.id)!),
-    purpose, topicId, subquestionId,
+    purpose, questionText, scopeNote: scopeNote || undefined, topicId, subquestionId,
     promptVersion: KNOWLEDGE_STRUCT_PROMPT_VERSION, schemaVersion: KNOWLEDGE_STRUCT_SCHEMA_VERSION,
     createdAt: now(), updatedAt: now(), status: "running", chunks,
   };
@@ -169,6 +175,14 @@ function cleanTypedValue(v: unknown, where: string): TypedValue {
     if (!DECIMAL.test(s)) throw new AiError(`${where} ${field} 不是十进制数字符串：「${s}」；不强行解析。`, true);
     return s;
   };
+  // A comparator pasted into value still specifies a bound, never an exact observation.
+  const bound = /^(>=|<=|>|<|≥|≤)\s*(.+)$/.exec(str(o.value));
+  const operators = { ">": "gt", ">=": "gte", "≥": "gte", "<": "lt", "<=": "lte", "≤": "lte" } as const;
+  if (bound && (o.kind === "scalar" || o.kind === "bound")) {
+    const operator = operators[bound[1] as keyof typeof operators];
+    if (o.kind === "bound" && o.operator !== operator) throw new AiError(`${where} 上下界符号冲突。`, true);
+    return { kind: "bound", raw, operator, value: dec(bound[2], "value"), unit };
+  }
   switch (o.kind) {
     case "scalar": {
       const value = o.value === null || o.value === undefined ? null : dec(o.value, "value");
@@ -315,7 +329,10 @@ function checkKnowledgeBatch(value: unknown, blockIds: string[]): StructBatch {
     const items: BatchItem[] = o.items.map((it) => {
       const io = it as Record<string, unknown>;
       rejectForbiddenKeys(io, `card ${str(o.localId)} item`);
-      const contentType = str(io.contentType), nature = str(io.nature), text = str(io.text);
+      const nature = str(io.nature), text = str(io.text);
+      const rawType = str(io.contentType);
+      // A model may repeat the interpretation nature in contentType. Its claim remains explicitly an interpretation.
+      const contentType = rawType === "interpretation" && nature === "interpretation" ? "claim" : rawType;
       if (!CONTENT_TYPES.has(contentType)) throw new AiError(`item 非法 contentType：${contentType}；不静默降级。`, true);
       if (!NATURES.has(nature)) throw new AiError(`item 非法 nature：${nature}；整块拒收。`, true);
       if (!text) throw new AiError(`card ${str(o.localId)} item 缺 text；整块拒收。`, true);

@@ -1,31 +1,34 @@
 // LOCUS 三栏工作台前端（本地开发版）。
 // 左：课题/子问题/材料与导入；中：原始材料（可高亮定位）；右：结构化结果与核对。
 // 防护：所有写操作禁用按钮 + 处理中提示 + 内联错误 + 可重试；离开前脏检查。
-import { api } from "./lib/api.js";
-import { computeLanes, timeLabel, durationSourceOf } from "./lib/lanes.js";
+import { filePicker, clearFile, originalLink, readBase64 } from "./lib/files.js";
+import { api, startExercise, exerciseUrl } from "./lib/api.js";
+import { computeLanes, timeLabel, durationSourceOf, formatDiagramDuration } from "./lib/lanes.js";
 import { fmtTime, fmtEnum, fmtVersion, fmtNameOnce, fmtKind } from "./lib/format.js";
 import { refLabel, reconTag, missingTag, topicObjects } from "./lib/refs.js";
 import {
-  topbarTopicHtml, topicSwitcherListHtml, emptyTopicGuideHtml, navHtml, navChar, panelErrorHtml, sidebarListHtml,
-  topicOverviewHtml, topicFlowHtml, topicTodosHtml, subqBlockHtml, subqDetailHtml, nextStepHtml, NAV_ITEMS,
+  topbarTopicHtml, emptyTopicGuideHtml, navHtml, navChar, panelErrorHtml, sidebarListHtml,
+  topicOverviewHtml, topicFlowHtml, topicTodosHtml, subqBlockHtml, nextStepHtml, NAV_ITEMS,
 } from "./lib/views.js";
-import { knowledgeLeftHtml, knowledgeWorkspaceHtml, knowledgeQueueHtml, renderKnowledgeForm, bindKnowledge, hasPendingStatements } from "./lib/pages/knowledge.js";
-import { renderAnalysisForm, currentTask, contextMapHtml, analysisRightHtml, snapshotHtml, bindAnalysis } from "./lib/pages/analysis.js";
-import { recordOverviewHtml, sampleDetailHtml } from "./lib/pages/record.js";
+import { knowledgeWorkspaceHtml, knowledgeReviewPaper, captureKnowledgePosition, restoreKnowledgePosition, renderKnowledgeForm, bindKnowledge, kzLeaveGuard, readableAttachments } from "./lib/pages/knowledge.js";
+import { MANAGED, managementHtml, managementRows } from "./lib/pages/management.js";
+import { experimentOverviewHtml, bindExperimentOverview, refreshExperimentOverview } from "./lib/pages/experiment-overview.js";
+import { literatureDeskHtml, databaseTablesHtml } from "./lib/pages/workbench.js";
+import { mountResearchDatabase, researchDatabaseShellHtml } from "./lib/pages/research-database.js";
+import { COLUMN_NAMES_ZH } from "./lib/research-database.js";
+import { renderAnalysisForm, currentTask, contextMapHtml, analysisRightHtml, analysisScriptHtml, snapshotHtml, bindAnalysis, showKernelPreview } from "./lib/pages/analysis.js";
+import { libraryRows, libraryHtml, libraryResultsHtml, libraryDetailsHtml, conversationHtml, chatSourceHtml } from "./lib/pages/showcase-content.js";
+import { workbenchDialog } from "./lib/pages/dialog.js";
+import { recordFormHtml, recordSourcesHtml, bindRecordForm } from "./lib/pages/record-form.js";
+import { kernelMethod, visibleKernel } from "./lib/pages/kernel.js";
 
 let state = { topics: [], subquestions: [], assets: [], papers: [], attachments: [], cards: [], tables: [], adoptions: [], mappings: [], comparisons: [], protocols: [], templates: [], executions: [], samples: [], measurements: [], impacts: [], ocrs: [], analysisTasks: [], analysisResults: [], reports: [], chats: [] };
-const ui = { nav: "topic", topicId: "", assetId: null, paperId: null, attId: null, tableId: null, highlight: null, cell: null, dirty: false, busy: false, cardFilter: "all", groupSel: new Set(), batch: null, ack: false, protocolId: null, executionId: null, stepSel: null, viewRev: null, editEventId: null, pauseSuggest: null, prepExtra: 0, taskId: null, chatId: null, reportId: null, reportWorking: {}, navCollapsed: false, kzTab: "todo", kzPanel: "library", cardOpen: null, kzJob: null, kzStruct: null, kiView: null, suppressRecheck: null, topicPane: "overview", subqId: null, paperView: "manage", paperQuery: "", paperFilter: "all", protocolView: "manage", protocolEdit: false, protoQuery: "", recordView: "overview", sampleView: "overview", sampleId: null, chatView: "manage" };
-
-// 壳层按页布局能力（§2.1）：每页声明一种布局，壳层据此排布三块区域。
-// aside：主体＋辅助（撤出左栏常驻目录）；single：只留主体（阅读）；review：三栏；canvas：宽画布。
-const LAYOUT = { topic: "aside", papers: "aside", protocol: "aside", chat: "aside" };
-function layoutOf() {
-  if (ui.nav === "papers" && ui.paperView === "read") return "single"; // 阅读页：只留原文
-  if (ui.nav === "protocol" && ui.protocolView === "manage") return "single"; // 方案管理：只留列表
-  if (ui.nav === "record" && ui.recordView !== "detail") return "single"; // 记录总览：只留主体
-  if (ui.nav === "chat" && ui.chatView !== "chat") return "single"; // 会话管理：只留列表
-  return LAYOUT[ui.nav] ?? "review";
-}
+// 展示模式：公开构建在 index.html 注入 window.__LOCUS_DISPLAY__；无此配置时对既有行为零影响。
+const DISPLAY_CFG = (typeof window !== "undefined" && window.__LOCUS_DISPLAY__) || null;
+let displayMode = false;
+let displaySuggestions = null; // 展示模式预取：下一步指导（B 交付 suggestions()）
+let displayZip = null;         // 展示模式预取：样本 ZIP 元信息（B 交付 zipInfo()）
+const ui = { nav: "topic", topicId: "", assetId: null, paperId: null, attId: null, tableId: null, highlight: null, cell: null, dirty: false, busy: false, cardFilter: "all", groupSel: new Set(), batch: null, ack: false, protocolId: null, executionId: null, stepSel: null, viewRev: null, editEventId: null, pauseSuggest: null, prepExtra: 0, taskId: null, chatId: null, reportId: null, reportWorking: {}, navCollapsed: false, kzTab: "todo", kzPanel: "cards", cardOpen: null, kzJob: null, kzStruct: null, kiView: null, suppressRecheck: null, stepDrafts: {}, topicViews: {}, manageQueries: {}, paperManageId: null, createOpen: false, toolsOpen: false, kzReviewId: null };
 let lastAction = null; // { label, run }
 function setDirty(value) {
   const next = Boolean(value);
@@ -45,35 +48,31 @@ function setDirty(value) {
   }
 }
 
-// 列表滚动位置记忆（按「课题＋模块」区分，避免串页）：详情页打开置顶/置底，返回列表时恢复。
-const viewScroll = new Map();
-let lastListKey = null;
-// 聊天：会话草稿（按会话保存，重绘/刷新不丢）、滚动定位与「有新消息」提示。
-const chatDrafts = new Map();
-let chatScrollSaved = 0;
-let chatScrollBottomPending = false;
-let lastWasChatDetail = false;
-
 // A2 分区报错：只在触发它的面板内显示（left/mid/right），可关闭、带重试。
-const errors = { left: null, mid: null, right: null };const PANEL_OF = (el) => { const p = el?.closest?.(".pane"); return p ? (p.classList.contains("left") ? "left" : p.classList.contains("right") ? "right" : "mid") : "mid"; };
+const errors = { left: null, mid: null, right: null };
+const PANEL_OF = (el) => { const p = el?.closest?.(".pane"); return p ? (p.classList.contains("left") ? "left" : p.classList.contains("right") ? "right" : "mid") : "mid"; };
 
 // 选择态持久（仅非敏感 UI 选择：页签/课题/材料/表块），刷新后归属正确。
-const UI_KEY = "locus.ui.v2"; // 阶段5 重构：七入口导航，旧选择态作废，默认落课题首页
+const UI_KEY = (DISPLAY_CFG || new URLSearchParams(location.search).has("exercise")) ? null : "locus.ui.v2"; // 阶段5 重构：七入口导航，旧选择态作废，默认落课题首页
 let uiRestored = false;
 function saveUi() {
-  try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, topicId: ui.topicId, assetId: ui.assetId, paperId: ui.paperId, tableId: ui.tableId, cardFilter: ui.cardFilter, protocolId: ui.protocolId, executionId: ui.executionId, taskId: ui.taskId, chatId: ui.chatId, reportId: ui.reportId, navCollapsed: ui.navCollapsed, kzTab: ui.kzTab, kzPanel: ui.kzPanel, cardOpen: ui.cardOpen, topicPane: ui.topicPane, subqId: ui.subqId, paperView: ui.paperView, paperQuery: ui.paperQuery, paperFilter: ui.paperFilter, protocolView: ui.protocolView, protoQuery: ui.protoQuery, recordView: ui.recordView, sampleView: ui.sampleView, sampleId: ui.sampleId, chatView: ui.chatView })); } catch {}
+  if (!UI_KEY) return;
+  try { localStorage.setItem(UI_KEY, JSON.stringify({ nav: ui.nav, topicId: ui.topicId, assetId: ui.assetId, paperId: ui.paperId, tableId: ui.tableId, cardFilter: ui.cardFilter, protocolId: ui.protocolId, executionId: ui.executionId, taskId: ui.taskId, chatId: ui.chatId, reportId: ui.reportId, navCollapsed: ui.navCollapsed, kzTab: ui.kzTab, kzPanel: ui.kzPanel, cardOpen: ui.cardOpen, manageQueries: ui.manageQueries, kzViews: ui.kzViews })); } catch {}
 }
 function restoreUi() {
   if (uiRestored) return;
   uiRestored = true;
+  if (!UI_KEY) return;
   try {
     const s = JSON.parse(localStorage.getItem(UI_KEY) ?? "null");
     if (!s) return;
-    if (["topic", "papers", "knowledge", "protocol", "record", "analysis", "chat"].includes(s.nav)) ui.nav = s.nav;
+    if (["topic", "literature", "experiments", "papers", "knowledge", "protocol", "record", "sample", "analysis", "database", "chat", "library"].includes(s.nav)) ui.nav = s.nav;
+    if (s.manageQueries && typeof s.manageQueries === "object") ui.manageQueries = s.manageQueries;
+    if (s.kzViews && typeof s.kzViews === "object") ui.kzViews = s.kzViews;
     if (s.cardFilter === "all" || s.cardFilter === "pending" || s.cardFilter === "reviewed") ui.cardFilter = s.cardFilter;
     if (state.topics.some((t) => t.id === s.topicId)) ui.topicId = s.topicId;
     if (state.assets.some((a) => a.id === s.assetId)) ui.assetId = s.assetId;
-    if (state.papers.some((p) => p.id === s.paperId)) ui.paperId = s.paperId;
+    if (/^#\/(papers\/|knowledge)/.test(location.hash) && state.papers.some((p) => p.id === s.paperId)) ui.paperId = s.paperId;
     if (state.tables.some((t) => t.id === s.tableId)) ui.tableId = s.tableId;
     if (state.protocols.some((p) => p.id === s.protocolId)) ui.protocolId = s.protocolId;
     if (state.executions.some((e) => e.id === s.executionId)) ui.executionId = s.executionId;
@@ -82,19 +81,8 @@ function restoreUi() {
     if (state.reports.some((r) => r.id === s.reportId)) ui.reportId = s.reportId;
     if (typeof s.navCollapsed === "boolean") ui.navCollapsed = s.navCollapsed;
     if (["todo", "cand", "skip", "excl"].includes(s.kzTab)) ui.kzTab = s.kzTab;
-    if (["library", "cards", "themes"].includes(s.kzPanel)) ui.kzPanel = s.kzPanel;
+    if (["cards", "themes"].includes(s.kzPanel)) ui.kzPanel = s.kzPanel;
     if (typeof s.cardOpen === "string" || s.cardOpen === null) ui.cardOpen = s.cardOpen;
-    if (s.topicPane === "subq" && state.subquestions.some((q) => q.id === s.subqId)) { ui.topicPane = "subq"; ui.subqId = s.subqId; }
-    if (s.paperView === "read" || s.paperView === "manage") ui.paperView = s.paperView;
-    if (typeof s.paperQuery === "string") ui.paperQuery = s.paperQuery;
-    if (s.paperFilter === "has" || s.paperFilter === "none" || s.paperFilter === "all") ui.paperFilter = s.paperFilter;
-    if (s.protocolView === "detail" || s.protocolView === "manage") ui.protocolView = s.protocolView;
-    if (typeof s.protoQuery === "string") ui.protoQuery = s.protoQuery;
-    if (s.recordView === "detail" || s.recordView === "overview") ui.recordView = s.recordView;
-    if (state.samples.some((x) => x.id === s.sampleId)) ui.sampleId = s.sampleId;
-    if (s.sampleView === "detail" || s.sampleView === "overview") ui.sampleView = s.sampleView;
-    if (ui.recordView === "detail") { ui.sampleView = "overview"; ui.sampleId = null; } // 执行详情与样品详情互斥
-    if (s.chatView === "chat" || s.chatView === "manage") ui.chatView = s.chatView;
   } catch {}
 }
 
@@ -104,509 +92,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const topicName = (id) => state.topics.find((t) => t.id === id)?.name;
 
 // ── 双卷主题与换卷动效 ─────────────────────────────────────
-const THEME_KEY = "locus.theme.v1";
-const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-const nextFrame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
 function prefersReducedMotion() { return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false; }
-function currentTheme() { return document.documentElement.dataset.theme === "tech" ? "tech" : "paper"; }
-function applyTheme(theme, { persist = true } = {}) {
-  const t = theme === "tech" ? "tech" : "paper";
-  document.documentElement.dataset.theme = t;
-  document.body.classList.toggle("theme-tech", t === "tech");
-  if (persist) { try { localStorage.setItem(THEME_KEY, t); } catch {} }
-  const seal = $("#theme-seal");
-  if (seal) {
-    seal.setAttribute("aria-pressed", t === "tech" ? "true" : "false");
-    seal.title = t === "paper" ? "宣纸卷 · 点击换光卷" : "光卷 · 点击换宣纸";
-  }
-  const meta = $("#theme-color");
-  if (meta) meta.content = t === "tech" ? "#070d0f" : "#f2ede2";
-}
-let switchingTheme = false;
-function sealAnchor(btn) {
-  const r = (btn || $("#theme-seal"))?.getBoundingClientRect();
-  return r && r.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2 }
-                     : { x: innerWidth / 2, y: innerHeight / 2 };
-}
-async function quickSwitchTheme(btn) {
-  if (switchingTheme || replaying) return;
-  const next = currentTheme() === "paper" ? "tech" : "paper";
-  if (prefersReducedMotion()) { applyTheme(next); return; }
-  switchingTheme = true;
-  const origin = sealAnchor(btn);
-  // 标识自己先合卷再开卷，随后整页换卷
-  if (btn) btn.classList.add("is-curling");
-  await wait(280);
-  if (btn) btn.classList.remove("is-curling");
-  await wait(150);
-  // 亮→暗：界面拆成蓝图、由光标群重建成光卷；暗→亮：从朱印晕开的墨洗
-  if (next === "tech") await runSwarmRebuild(next);
-  else await runInkBloom(next, { origin });
-  switchingTheme = false;
-  setStatus(next === "tech" ? "已换光卷" : "已换宣纸");
-}
-let replaying = false;
-const FIG_CURSOR_COLORS = ["#e0472f", "#e8833a", "#d9a520", "#2f9e6f", "#3b7fd6", "#6a54c9", "#c74d92", "#3aa8b8"];
-
-function figEl(cls, css) {
-  const d = document.createElement("div");
-  d.className = cls;
-  if (css) d.style.cssText = css;
-  return d;
-}
-function figRect(sel) {
-  const el = typeof sel === "string" ? $(sel) : sel;
-  return el ? el.getBoundingClientRect() : null;
-}
-function typeText(el, text, delay, msPerChar = 55) {
-  const t0 = performance.now() + delay;
-  let i = 0;
-  const step = () => {
-    if (!el.isConnected) return;
-    const n = Math.min(text.length, Math.max(0, Math.ceil((performance.now() - t0) / msPerChar)));
-    if (n > i) { i = n; el.textContent = text.slice(0, i); }
-    if (i < text.length) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
-}
-// 光标群：围着朱印聚拢，随后散开在各元素间游走，靠近时互相让位
-function startSwarmFlock(host, origin) {
-  const cursors = [];
-  const total = 16;
-  for (let i = 0; i < total; i++) {
-    const el = document.createElement("span");
-    el.className = "fig-pointer";
-    el.style.setProperty("--c", FIG_CURSOR_COLORS[i % FIG_CURSOR_COLORS.length]);
-    el.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.4 1.2 14.6 6.4 8.9 8.6 6.9 14.8Z"/></svg>';
-    host.append(el);
-    const a = (i / total) * Math.PI * 2;
-    const rad = 20 + (i % 5) * 14;
-    const x = origin.x + Math.cos(a) * rad;
-    const y = origin.y + Math.sin(a) * rad * 0.75;
-    cursors.push({ el, x, y, vx: 0, vy: 0, tx: x, ty: y, ph: i * 1.93, onArrive: null });
-  }
-  let raf = 0, last = performance.now(), hand = 0, running = true;
-  const tick = (now) => {
-    if (!running) return;
-    const dt = Math.min(48, Math.max(8, now - last));
-    last = now;
-    for (const c of cursors) {
-      const dx = c.tx - c.x, dy = c.ty - c.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      const speed = Math.min(0.95, dist * 0.018);
-      const dvx = (dx / dist) * speed + Math.cos(now * 0.0017 + c.ph) * 0.05;
-      const dvy = (dy / dist) * speed + Math.sin(now * 0.0014 + c.ph * 1.4) * 0.05;
-      c.vx += (dvx - c.vx) * 0.085;
-      c.vy += (dvy - c.vy) * 0.085;
-      c.x += c.vx * dt;
-      c.y += c.vy * dt;
-    }
-    for (let i = 0; i < cursors.length; i++) {
-      for (let j = i + 1; j < cursors.length; j++) {
-        const a = cursors[i], b = cursors[j];
-        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
-        if (!d || d > 48) continue;
-        const f = ((48 - d) / 48) * 0.7 * (dt / 16), ux = dx / d, uy = dy / d;
-        a.x -= ux * f; a.y -= uy * f;
-        b.x += ux * f; b.y += uy * f;
-      }
-    }
-    for (const c of cursors) {
-      if (c.onArrive && Math.hypot(c.tx - c.x, c.ty - c.y) < 24) {
-        const fire = c.onArrive;
-        c.onArrive = null;
-        fire();
-      }
-      const rot = Math.atan2(c.vy, c.vx) * 57.2958 + 135;
-      c.el.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px) rotate(${(Number.isFinite(rot) ? rot : 135).toFixed(1)}deg)`;
-    }
-    raf = requestAnimationFrame(tick);
-  };
-  raf = requestAnimationFrame(tick);
-  return {
-    aim(x, y, onArrive) {
-      const c = cursors[hand++ % cursors.length];
-      if (c.onArrive) { const fire = c.onArrive; c.onArrive = null; fire(); }
-      c.tx = x; c.ty = y;
-      c.onArrive = onArrive || null;
-      return c;
-    },
-    all(x, y) {
-      cursors.forEach((c, i) => {
-        if (c.onArrive) { const fire = c.onArrive; c.onArrive = null; fire(); }
-        const a = (i / cursors.length) * Math.PI * 2;
-        c.tx = x + Math.cos(a) * (24 + (i % 4) * 14);
-        c.ty = y + Math.sin(a) * (18 + (i % 3) * 10);
-      });
-    },
-    roam() {
-      for (let k = 0; k < 5; k++) {
-        const c = cursors[Math.floor(Math.random() * cursors.length)];
-        if (c.onArrive) continue;
-        c.tx = 60 + Math.random() * Math.max(40, innerWidth - 120);
-        c.ty = 70 + Math.random() * Math.max(40, innerHeight - 140);
-      }
-    },
-    stop() { running = false; cancelAnimationFrame(raf); host.innerHTML = ""; },
-  };
-}
-function buildSwarmStage(bp) {
-  bp.innerHTML = "";
-  const vw = innerWidth, vh = innerHeight;
-  const timers = [];
-  const at = (ms, fn) => timers.push(setTimeout(fn, ms));
-
-  bp.append(figEl("fig-canvas"));
-  const rh = figEl("fig-ruler h");
-  for (let x = 0; x <= vw; x += 100) {
-    const n = figEl("num", `left:${x + 4}px`);
-    n.textContent = String(x);
-    rh.append(n);
-  }
-  bp.append(rh);
-  const rv = figEl("fig-ruler v");
-  for (let y = 100; y <= vh; y += 100) {
-    const n = figEl("num", `top:${y + 3}px`);
-    n.textContent = String(y);
-    rv.append(n);
-  }
-  bp.append(rv);
-  const board = figEl("fig-board");
-  for (const k of ["tl", "tr", "bl", "br"]) board.append(figEl(`fig-board-handle ${k}`));
-  const size = figEl("fig-board-size");
-  size.textContent = `${vw} × ${vh}`;
-  board.append(size);
-  bp.append(board);
-
-  const host = figEl("fig-pointers");
-  bp.append(host);
-  const flock = startSwarmFlock(host, sealAnchor($("#theme-seal")));
-  const hud = figEl("fig-hud");
-  hud.innerHTML = '<b>16</b> 光标 · <span class="fig-done">0</span> / <span class="fig-total">0</span> 图层';
-  bp.append(hud);
-  const doneEl = hud.querySelector(".fig-done"), totalEl = hud.querySelector(".fig-total");
-  let totalLayers = 0, doneLayers = 0;
-
-  // 图层画完即“变前沿”：把真实元素抬到遮罩之上，线框随即淡出
-  const liveEls = [];
-  const shellBody = $(".shell-body");
-  const goLive = (src, figNode) => {
-    if (!src || !src.isConnected || liveEls.includes(src)) return;
-    liveEls.push(src);
-    // 整页的堆叠上下文先压平，真元素才能越过遮罩逐层出现
-    if (shellBody) shellBody.style.zIndex = "auto";
-    if (getComputedStyle(src).position === "static") src.style.position = "relative";
-    src.style.zIndex = "212";
-    src.style.opacity = "0";
-    src.style.transition = "opacity .3s ease";
-    requestAnimationFrame(() => { if (src.isConnected) src.style.opacity = "1"; });
-    if (figNode) figNode.classList.add("is-done");
-  };
-
-  // 每个元素都是画布上的一个图层：光标飞到位置后，选框才落笔
-  const box = (r, opt = {}) => {
-    if (!r || r.width < 6 || r.height < 6) return null;
-    const x = Math.round(r.left), y = Math.round(r.top);
-    const w = Math.max(10, Math.round(r.width)), h = Math.max(10, Math.round(r.height));
-    const el = figEl("fig-el" + (opt.cls ? " " + opt.cls : ""), `left:${x}px;top:${y}px;width:${w}px;height:${h}px`);
-    if (opt.fill) el.style.background = opt.fill;
-    if (opt.handles !== false) for (const k of ["tl", "tr", "bl", "br"]) el.append(figEl(`fig-handle ${k}`));
-    if (opt.dim) {
-      const d = figEl("fig-dim");
-      d.textContent = `${w} × ${h}`;
-      if (opt.dimRight) { d.style.left = "calc(100% + 6px)"; d.style.top = "50%"; d.style.marginTop = "-7px"; }
-      else if (y + h + 26 > vh) { d.style.top = "auto"; d.style.bottom = "6px"; }
-      el.append(d);
-    }
-    let txt = null;
-    if (opt.text) {
-      txt = figEl("fig-txt");
-      if (opt.textCss) txt.style.cssText = opt.textCss;
-      el.append(txt);
-    }
-    bp.insertBefore(el, host);
-    totalLayers++;
-    totalEl.textContent = String(totalLayers);
-    const reveal = () => {
-      el.classList.add("on");
-      doneEl.textContent = String(++doneLayers);
-      if (txt) typeText(txt, opt.text, 140, 28);
-      if (opt.src) {
-        const hold = (txt ? 140 + opt.text.length * 28 : 0) + 420;
-        timers.push(setTimeout(() => goLive(opt.src, el), hold));
-      }
-    };
-    if (opt.cursor === false) requestAnimationFrame(() => requestAnimationFrame(reveal));
-    else flock.aim(x + 12, y + 12, reveal);
-    if (txt) flock.aim(x + Math.min(w - 16, 26 + opt.text.length * 7), y + Math.max(16, h / 2));
-    return el;
-  };
-  const boxOf = (sel, opt = {}) => {
-    const el = typeof sel === "string" ? $(sel) : sel;
-    if (!el) return null;
-    return box(el.getBoundingClientRect(), { ...opt, src: el });
-  };
-  const line = (x, y, w) => {
-    const el = figEl("fig-line", `left:${Math.round(x)}px;top:${Math.round(y)}px;width:${Math.round(w)}px`);
-    el.append(figEl("fig-end l"), figEl("fig-end r"));
-    bp.insertBefore(el, host);
-    flock.aim(x + 10, y - 8, () => el.classList.add("on"));
-  };
-
-  // 时间轴整体拉长，按“线条 → 栏 → 标题 → 导航 → 表单”一层一层显形
-  at(90, () => { rh.classList.add("on"); rv.classList.add("on"); board.classList.add("on"); });
-
-  let topbarFig = null, brandFig = null, sealFig = null;
-  at(300, () => { topbarFig = box(figRect(".topbar")); });
-
-  at(520, () => {
-    brandFig = box(figRect(".brand"), { text: "研迹 LOCUS", handles: false, textCss: "font-size:11px;letter-spacing:.16em;padding:9px 8px" });
-  });
-
-  at(760, () => { sealFig = box(figRect("#theme-seal"), { cls: "is-seal" }); });
-
-  // 顶栏整体一次变成真界面（品牌与朱印都在其中）
-  at(1560, () => {
-    const tb = $(".topbar");
-    if (!tb) return;
-    goLive(tb, topbarFig);
-    brandFig?.classList.add("is-done");
-    sealFig?.classList.add("is-done");
-  });
-
-  // 每栏先落框，过一拍再补标题，一栏一栏地显
-  [...$$(".pane")].slice(0, 3).forEach((p, i) => {
-    at(1010 + i * 300, () => box(p.getBoundingClientRect(), { dim: true }));
-    at(1150 + i * 300, () => {
-      const t = p.querySelector(".pane-title");
-      if (!t) return;
-      boxOf(t, { cls: "is-text", text: t.textContent.trim(), handles: false, textCss: "font-size:11px;letter-spacing:.12em;padding:2px" });
-    });
-  });
-
-  // 导航七格逐格出现（课题 → 对话）
-  [...$$(".nav.spine .navitem")].slice(0, 7).forEach((n, i) => at(1900 + i * 150, () => {
-    boxOf(n, {
-      dim: i === 0,
-      dimRight: i === 0,
-      handles: i === 0,
-      text: n.querySelector(".navsigil")?.textContent.trim() || "",
-      textCss: "font-size:13px;text-align:center;padding:10px 0;letter-spacing:.1em",
-    });
-  }));
-
-  [...$$(".pane .hint")].slice(0, 3).forEach((n, i) => at(2800 + i * 60, () => {
-    const label = n.textContent.trim().replace(/\s+/g, " ").slice(0, 24);
-    boxOf(n, { cls: "is-text", text: label, handles: false, textCss: "font-size:11px;padding:2px 4px" });
-  }));
-  // 中栏新建表单：整块作为一个图层，画完即变真界面
-  at(2960, () => {
-    const ca = $("#create-area");
-    if (ca && ca.getBoundingClientRect().height > 40) boxOf(ca, { dim: true, handles: false });
-  });
-
-  // 空状态全息徽记与文字同步登场
-  at(3080, () => {
-    const holo = $(".pane .es-seal") || $(".pane .empty-seal");
-    if (holo) boxOf(holo, { handles: false });
-  });
-
-  at(3180, () => {
-    const h2 = $(".empty-guide h2") || $(".pane h2");
-    if (h2) boxOf(h2, { cls: "is-text", text: h2.textContent.trim(), dim: true, textCss: "font-size:19px;font-weight:600;padding:12px 4px" });
-  });
-
-  at(3400, () => {
-    const btn = $(".pane .primary");
-    if (btn) boxOf(btn, { cls: "is-fill", fill: "#5fd3c8", dim: true, text: btn.textContent.trim(), textCss: "font-size:11px;color:#062a2a;padding:11px 0;text-align:center;width:100%" });
-  });
-
-  at(3640, () => boxOf("#topic-name", { handles: false, text: "例如：SLAC 漆酶动力学表征", textCss: "font-size:10px;padding:8px 10px;color:#8fb3b2" }));
-  at(3860, () => boxOf("#topic-q", { handles: false, text: "想回答的科学问题", textCss: "font-size:10px;padding:8px 10px;color:#8fb3b2" }));
-
-  [...$$(".pane .item")].slice(0, 2).forEach((n, i) => at(4100 + i * 210, () => {
-    const label = n.textContent.trim().replace(/\s+/g, " ").slice(0, 12);
-    boxOf(n, { handles: false, text: label, textCss: "font-size:10px;padding:8px 6px;color:#bcd6d4" });
-  }));
-
-  at(4520, () => boxOf(".pane .empty-sub", { cls: "is-text", text: "只需名称与研究问题即可开始…", handles: false, textCss: "font-size:10px;padding:3px 2px" }));
-  at(4720, () => boxOf(".pane .goto", { dim: true }));
-  at(4900, () => {
-    const tb = figRect(".topbar");
-    if (tb) line(24, tb.bottom + 3, vw - 48);
-  });
-
-  const roamTimer = setInterval(() => flock.roam(), 420);
-  bp._figCleanup = () => {
-    timers.forEach(clearTimeout);
-    clearInterval(roamTimer);
-    flock.stop();
-    document.documentElement.classList.remove("swarm-build");
-    liveEls.forEach((elm) => {
-      elm.style.position = "";
-      elm.style.zIndex = "";
-      elm.style.opacity = "";
-      elm.style.transition = "";
-    });
-    liveEls.length = 0;
-    if (shellBody) shellBody.style.zIndex = "";
-  };
-
-  // 全部图层都落笔后，光标群再聚回朱印，光卷才落定
-  return new Promise((resolve) => {
-    const t0 = performance.now();
-    const check = () => {
-      const elapsed = performance.now() - t0;
-      if (elapsed < 5000 || doneLayers < totalLayers) {
-        if (elapsed < 12000) { timers.push(setTimeout(check, 100)); return; }
-      }
-      clearInterval(roamTimer);
-      const o = sealAnchor($("#theme-seal"));
-      flock.all(o.x, o.y);
-      timers.push(setTimeout(resolve, 750));
-    };
-    timers.push(setTimeout(check, 5000));
-  });
-}
-// 亮→暗：整页摊成一张设计画布，光标群按图元重画这一页，随后光卷落定
-async function runSwarmRebuild(next, { rebuild = false } = {}) {
-  const layer = $("#replay-layer"), bp = $("#replay-blueprint");
-  const caption = layer.querySelector(".replay-caption");
-  if (caption) caption.textContent = rebuild ? "换卷 · 重绘" : "换卷";
-  layer.classList.add("is-fig");
-  // 暂时取消卷卡的裁切/毛玻璃，避免其层叠上下文把被抬升的真元素压回画布下
-  document.documentElement.classList.add("swarm-build");
-  const stageEnd = buildSwarmStage(bp);
-  // 遮罩盖好之前先切到目标主题：画完的图层直接以真界面出现
-  applyTheme(next);
-  layer.hidden = false;
-  layer.classList.remove("is-out");
-  await nextFrame();
-  layer.classList.add("is-on");
-  await stageEnd;
-  if (rebuild) renderAll();
-  await wait(160);
-  layer.classList.add("is-out");
-  await wait(380);
-  bp._figCleanup?.();
-  document.documentElement.classList.remove("swarm-build");
-  layer.classList.remove("is-on", "is-out", "is-fig");
-  layer.hidden = true;
-  bp.innerHTML = "";
-}
-// 暗→亮：古墨整屏垫底，宣纸色从朱印晕开，带湿纸墨边与飞溅
-function themePalette(theme) {
-  const probe = document.createElement("div");
-  probe.dataset.theme = theme;
-  probe.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px";
-  document.body.append(probe);
-  const cs = getComputedStyle(probe);
-  const bg = cs.getPropertyValue("--bg").trim() || (theme === "tech" ? "#070d0f" : "#efe7d8");
-  probe.remove();
-  return bg;
-}
-async function runInkBloom(next, { origin, onApply } = {}) {
-  if (document.querySelector(".ink-bloom")) return;
-  const vw = innerWidth, vh = innerHeight, dpr = Math.min(devicePixelRatio || 1, 2);
-  const oldBg = themePalette(currentTheme());
-  const c = document.createElement("canvas");
-  c.className = "ink-bloom";
-  c.width = Math.round(vw * dpr); c.height = Math.round(vh * dpr);
-  const ctx = c.getContext("2d");
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = oldBg;
-  ctx.fillRect(0, 0, vw, vh);
-  document.body.append(c);
-  // 先垫满旧墨再换主题，覆盖层之下直接就是新宣纸，墨晕只负责揭开
-  applyTheme(next);
-  if (onApply) onApply();
-
-  const ox = origin?.x ?? vw / 2, oy = origin?.y ?? vh / 2;
-  const grains = [];
-  for (let i = 0; i < 900; i++) grains.push([Math.random() * vw, Math.random() * vh, Math.random() * 0.05]);
-  const maxR = Math.hypot(Math.max(ox, vw - ox), Math.max(oy, vh - oy)) + 90;
-  const grow = 780;
-  const ease = (p) => (p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
-  const t0 = performance.now();
-
-  return new Promise((resolve) => {
-    function frame(now) {
-      const p = Math.min(1, (now - t0) / grow);
-      const e = ease(p);
-      const r = 10 + e * maxR;
-      const pts = [];
-      const N = 96;
-      for (let i = 0; i <= N; i++) {
-        const th = (i / N) * Math.PI * 2;
-        const wob = 1 + .055 * Math.sin(3 * th + p * 7) + .035 * Math.sin(7 * th - p * 11) + .018 * Math.sin(13 * th + p * 17);
-        pts.push([ox + Math.cos(th) * r * wob, oy + Math.sin(th) * r * wob]);
-      }
-      const trace = () => {
-        ctx.beginPath();
-        pts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-        ctx.closePath();
-      };
-      ctx.clearRect(0, 0, vw, vh);
-      ctx.fillStyle = oldBg;
-      ctx.fillRect(0, 0, vw, vh);
-      ctx.globalCompositeOperation = "destination-out";
-      trace();
-      ctx.fill();
-      ctx.globalCompositeOperation = "source-over";
-      // 纸面颗粒
-      ctx.save();
-      trace();
-      ctx.clip();
-      for (let i = 0; i < grains.length; i++) {
-        const gx = grains[i][0], gy = grains[i][1];
-        if ((gx - ox) ** 2 + (gy - oy) ** 2 > (r * 1.06) ** 2) continue;
-        ctx.fillStyle = `rgba(90,64,40,${grains[i][2]})`;
-        ctx.fillRect(gx, gy, 1, 1);
-      }
-      ctx.restore();
-      // 湿纸墨边：贴着纸色前沿的一圈墨，外加琥珀微光
-      const rimA = 0.55 - 0.3 * e;
-      ctx.lineWidth = 9 + 7 * (1 - e);
-      ctx.strokeStyle = `rgba(96,62,36,${rimA})`;
-      ctx.shadowColor = `rgba(160,108,58,${rimA * .9})`;
-      ctx.shadowBlur = 24;
-      trace();
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      // 墨点先于前沿在纸上洇开
-      ctx.fillStyle = `rgba(96,62,36,${rimA * .45})`;
-      for (let i = 0; i < 9; i++) {
-        const th = i * 2.399 + p * 3;
-        const rr = r * (0.9 + 0.06 * ((i * 37) % 10) / 10);
-        ctx.beginPath();
-        ctx.arc(ox + Math.cos(th) * rr, oy + Math.sin(th) * rr, 1.6 + ((i * 13) % 5), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (p < 1) { requestAnimationFrame(frame); return; }
-      c.remove();
-      resolve();
-    }
-    requestAnimationFrame(frame);
-  });
-}
-async function replayAndRecast(btn) {
-  if (replaying || switchingTheme) return;
-  const next = currentTheme() === "paper" ? "tech" : "paper";
-  if (prefersReducedMotion()) {
-    applyTheme(next);
-    renderAll();
-    setStatus("已换卷并重绘");
-    return;
-  }
-  replaying = true;
-  if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); }
-  const origin = sealAnchor(btn);
-  if (next === "tech") await runSwarmRebuild(next, { rebuild: true });
-  else await runInkBloom(next, { origin, onApply: renderAll });
-  if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); }
-  replaying = false;
-  setStatus("已换卷并重绘");
-}
 
 function clearBootState() {
   document.body.classList.add("booted");
@@ -625,15 +111,252 @@ function bootFailure(e) {
     <div class="es-eyebrow">卷宗未展开</div>
     <h3>暂时读不到卷宗</h3>
     <p>${esc(msg)}</p>
-    <div class="empty-actions"><button class="primary" id="boot-retry" type="button">重试读取</button></div>
+    <div class="empty-actions"><button class="primary" id="boot-retry" type="button">重试读取</button>
+      ${DISPLAY_CFG?.zipUrl ? `<a class="dx-dl" href="${esc(DISPLAY_CFG.zipUrl)}" download>下载样本 ZIP</a>` : ""}</div>
   </div>`;
   $("#material-list").innerHTML = `<p class="hint">等待卷宗…</p>`;
   $("#right-content").innerHTML = `<p class="hint">等待卷宗…</p>`;
   setStatus("读取失败");
 }
+// ── 展示模式接线：读取走静态快照适配器，写接口全部拦截 ──────
+// 冻结接口：/display/display-api.js 导出 createDisplayApi({ baseUrl }) → 只读对象。
+// 基础读：getState/getSource/backtrace/knowledgeItem/aiStatus/getJob；
+// 扩展读（B 交付）：contextMap/zipInfo/suggestions。其余方法在展示模式一律只读。
+const DISPLAY_READS = ["getState", "getSource", "backtrace", "knowledgeItem", "aiStatus", "getJob", "contextMap", "zipInfo", "suggestions"];
+function displayReadonlyError() {
+  const e = new Error("展示模式 · 只读：该操作在公开展示中不开放，请进入在线试玩。");
+  e.readonly = true;
+  return e;
+}
+async function installDisplayMode() {
+  const mod = await import("/display/display-api.js");
+  if (typeof mod.createDisplayApi !== "function") throw new Error("展示适配器缺少 createDisplayApi");
+  const dapi = await mod.createDisplayApi({ baseUrl: DISPLAY_CFG.baseUrl, topicId: DISPLAY_CFG.topicId, zipUrl: DISPLAY_CFG.zipUrl });
+  for (const m of DISPLAY_READS) {
+    if (typeof dapi[m] === "function") api[m] = (...args) => dapi[m](...args);
+  }
+  for (const m of Object.keys(api)) {
+    if (DISPLAY_READS.includes(m)) continue;
+    api[m] = async () => {
+      notify("mid", "展示模式 · 只读", "该操作在公开展示中不开放；进入在线试玩后可编辑。");
+      throw displayReadonlyError();
+    };
+  }
+  if (DISPLAY_CFG.showcase) {
+    try {
+      const { createShowcaseApi } = await import("/display/showcase.js");
+      Object.assign(api, await createShowcaseApi(dapi, DISPLAY_CFG.baseUrl));
+    } catch (error) {
+      notify("mid", "展示互动样本读取失败", humanError(error).message);
+    }
+  }
+  // 扩展读的预取缓存（缺项则保持 null，渲染层显示「缺项」提示，不现场合成）。
+  if (typeof dapi.suggestions === "function") displaySuggestions = await dapi.suggestions().catch(() => null);
+  if (typeof dapi.zipInfo === "function") displayZip = await dapi.zipInfo().catch(() => null);
+  bindDisplayExtra();
+  displayMode = true;
+}
+// 公开展示保留工作台结构，并在页头标出只读状态。
+function markDisplayUi() {
+  document.documentElement.dataset.displayMode = "on";
+  const slot = document.getElementById("curtopic");
+  if (slot && !document.getElementById("display-badge")) {
+    const badge = document.createElement("span");
+    badge.id = "display-badge";
+    badge.className = "display-badge";
+    badge.setAttribute("role", "note");
+    badge.textContent = DISPLAY_CFG.label || "展示课题 · 只读";
+    badge.style.cssText = "align-self:center;margin:0 10px;padding:2px 10px;border:1px solid currentColor;border-radius:999px;font-size:12px;letter-spacing:.04em;opacity:.72;white-space:nowrap;";
+    slot.insertAdjacentElement("afterend", badge);
+  }
+
+}
+// E4：实跑上下文图（数据来自 contextMap(taskId)，缺失显示缺项，不现场合成）。
+function displayContextMapHtml(map) {
+  const nodes = map?.nodes ?? [], edges = map?.edges ?? [];
+  if (!nodes.length) return `<p class="hint">暂无引用关系。</p>`;
+  const depth = new Map(nodes.map((n) => [n.key, 0]));
+  const incoming = new Map(nodes.map((n) => [n.key, 0]));
+  const outgoing = new Map(nodes.map((n) => [n.key, []]));
+  for (const edge of edges) {
+    if (!incoming.has(edge.to) || !outgoing.has(edge.from)) continue;
+    incoming.set(edge.to, incoming.get(edge.to) + 1);
+    outgoing.get(edge.from).push(edge.to);
+  }
+  const queue = nodes.filter((n) => !incoming.get(n.key)).map((n) => n.key);
+  for (const from of queue) for (const to of outgoing.get(from)) {
+    depth.set(to, Math.min(5, Math.max(depth.get(to), depth.get(from) + 1)));
+    incoming.set(to, incoming.get(to) - 1);
+    if (incoming.get(to) === 0) queue.push(to);
+  }
+  const groups = new Map();
+  for (const node of nodes) {
+    const col = depth.get(node.key);
+    if (!groups.has(col)) groups.set(col, []);
+    groups.get(col).push(node);
+  }
+  const cols = [...groups.entries()].sort(([a], [b]) => a - b).map(([, group]) => group);
+  const W = 200, H = 60, GX = 72, GY = 18, PAD = 14;
+  const ncol = cols.length || 1, maxRows = Math.max(1, ...cols.map((c) => c.length));
+  const width = PAD * 2 + ncol * W + (ncol - 1) * GX;
+  const height = PAD * 2 + maxRows * H + (maxRows - 1) * GY;
+  const pos = new Map();
+  cols.forEach((col, ci) => col.forEach((n, ri) => pos.set(n.key, { x: PAD + ci * (W + GX), y: PAD + ri * (H + GY) })));
+  const roleColor = { core: "#a63f2e", selected: "#3f7d5a", optional: "#8c7a63", context: "#796a58" };
+  const edgePaths = edges.map((e) => {
+    const a = pos.get(e.from), b = pos.get(e.to); if (!a || !b) return "";
+    return `<path data-map-from="${esc(e.from)}" data-map-to="${esc(e.to)}" d="M${a.x + W},${a.y + H / 2} C${a.x + W + 40},${a.y + H / 2} ${b.x - 40},${b.y + H / 2} ${b.x},${b.y + H / 2}" fill="none" stroke="#82926b" stroke-width="2" marker-end="url(#dcm-arrow)"/>`;
+  }).join("");
+  const boxes = nodes.map((n) => {
+    const p = pos.get(n.key); if (!p) return "";
+    const c = roleColor[n.role] ?? "#796a58";
+    return `<g data-map-node="${esc(n.key)}" role="button" tabindex="0" aria-pressed="false" aria-label="${esc(n.label)}"><title>${esc(n.label)}</title><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="#fbf6ec" stroke="${c}" stroke-width="1.4"/><rect x="${p.x}" y="${p.y}" width="4" height="${H}" rx="2" fill="${c}"/><text x="${p.x + 14}" y="${p.y + 25}" font-size="13" fill="#3a3128">${esc(String(n.label ?? n.id ?? "").slice(0, 22))}</text><text x="${p.x + 14}" y="${p.y + 45}" font-size="11" fill="#8c7a63">${esc(fmtKind(n.kind))}${n.role ? " · " + esc(n.role) : ""}</text></g>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" role="group" aria-label="已保存的引用关系"><defs><marker id="dcm-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#c9b79b"/></marker></defs>${edgePaths}${boxes}</svg>`;
+}
+async function renderDisplayContextMap(host, taskId) {
+  if (!host) return;
+  const card = document.createElement("details");
+  card.className = "mini context-lineage";
+  const head = `<summary>已保存的引用关系</summary>`;
+  card.innerHTML = `${head}<p class="hint">读取中…</p>`;
+  host.append(card);
+  if (typeof api.contextMap !== "function") { card.innerHTML = `${head}<p class="hint">缺项：展示适配器未提供 contextMap。</p>`; return; }
+  try {
+    const map = await api.contextMap(taskId);
+    if (!card.isConnected) return;
+    card.innerHTML = head + '<div class="science-graph">' + displayContextMapHtml(map) + '</div><div data-map-detail aria-live="polite"></div>';
+    const selectNode = (target) => {
+      const key = target.dataset.mapNode;
+      const chosen = map.nodes.find((node) => node.key === key);
+      if (!chosen) return;
+      const active = new Set([key]);
+      for (const field of ["from", "to"]) {
+        const visited = new Set([key]), queue = [key];
+        for (const current of queue) for (const edge of map.edges) if (edge[field] === current) {
+          const next = field === "from" ? edge.to : edge.from;
+          if (!visited.has(next)) { visited.add(next); queue.push(next); active.add(next); }
+        }
+      }
+      for (const node of card.querySelectorAll("[data-map-node]")) {
+        node.setAttribute("aria-pressed", String(node === target));
+        node.classList.toggle("is-dim", !active.has(node.dataset.mapNode));
+      }
+      for (const edge of card.querySelectorAll("[data-map-from]")) edge.classList.toggle("is-dim", !(active.has(edge.dataset.mapFrom) && active.has(edge.dataset.mapTo)));
+      const detail = card.querySelector("[data-map-detail]");
+      detail.replaceChildren(document.createTextNode(chosen.label + (chosen.version ? " · " + chosen.version : "")));
+      if (chosen.kind === "table") {
+        const open = document.createElement("button");
+        open.type = "button"; open.textContent = "原始表"; open.onclick = () => openTableMax(chosen.id);
+        detail.append(open);
+      } else if (chosen.kind === "asset") {
+        const asset = state.assets.find((entry) => entry.id === chosen.id);
+        if (asset) detail.insertAdjacentHTML("beforeend", originalLink(asset));
+      }
+    };
+    card.addEventListener("click", (event) => { const node = event.target.closest?.("[data-map-node]"); if (node) selectNode(node); });
+    card.addEventListener("keydown", (event) => {
+      const node = event.target.closest?.("[data-map-node]");
+      if (node && ["Enter", " "].includes(event.key)) { event.preventDefault(); selectNode(node); }
+    });
+  } catch (e) {
+    card.innerHTML = `${head}<p class="hint">引用关系暂时无法读取。</p>`;
+  }
+}
+// E4 下一步指导 + E5 样本 ZIP：展示课题右栏新增区（不改既有结构，仅追加）。
+// 依据字段以适配器实际输出形状为准（web-overlay/demo/a-snapshot.js 的 suggestions）：
+//   { id, title, basis:{ divergence[], dataGaps[], distinguishing[], uncertainty[] }, refs[], status }
+function displaySuggestionElements(s) {
+  const b = s?.basis ?? {};
+  const arrOf = (a) => (Array.isArray(a) ? a.filter(Boolean) : []);
+  const elem = (label, a) => arrOf(a).length
+    ? `<p class="hint"><b>${label}</b> ${arrOf(a).map(esc).join("；")}</p>`
+    : `<p class="hint"><b>${label}</b> 缺项：快照未导出该要素。</p>`;
+  const refs = Array.isArray(s?.refs) ? s.refs : [];
+  const refHtml = refs.length
+    ? `<p class="hint"><b>依据</b> ${refs.map((r) => {
+        const kind = r && typeof r === "object" ? (r.kind ?? "card") : "card";
+        const id = r && typeof r === "object" ? r.id : r;
+        return `<button type="button" class="demo-ref-back" data-kind="${esc(kind)}" data-id="${esc(id)}">${esc(refLabel(state, { kind, id }))}</button>`;
+      }).join(" ")}</p><div class="refnet-body"></div>`
+    : `<p class="hint">（无回查引用）</p>`;
+  return `${elem("证据分歧/缺口", b.divergence)}${elem("要补什么数据", b.dataGaps)}${elem("能区分哪个解释", b.distinguishing)}${elem("仍有什么不确定", b.uncertainty)}${refHtml}`;
+}
+function extensionDownloadsHtml() {
+  const path = "/demo-data/originals/extension/";
+  return `<section class="show-card extension-downloads">
+    <h3>评委实操 · 海水漂浮延伸实验</h3>
+    <p class="hint">先下载三份资料。上传方案后，确认手写观察，再导入 15 行仪器数据。样例读数均为教学模拟。</p>
+    <div class="show-actions"><a class="primary" href="/demo-data/locus-demo-public.zip" download>下载样本 ZIP</a>
+      <a href="${path}protocol.pdf" download="方案.pdf">方案 PDF</a>
+      <a href="${path}handwritten.png" download="手写记录.png">手写记录 PNG</a>
+      <a href="${path}measurements.csv" download="数据表.csv">数据表 CSV</a></div>
+  </section>`;
+}
+function displayRightExtraHtml() {
+  let h = extensionDownloadsHtml();
+  if (Array.isArray(displaySuggestions) && displaySuggestions.length) {
+    h += displaySuggestions.map((s) => `<details class="mini"><summary>${esc(s.title ?? s.direction ?? "")}${s.status ? ` <span class="badge warn">${esc(fmtEnum(s.status))}</span>` : ""}</summary><div class="item">${displaySuggestionElements(s)}</div></details>`).join("");
+  } else {
+    h += `<p class="hint">这个展示课题暂无下一步指导。</p>`;
+  }
+  const z = displayZip;
+  h += `<div class="item"><p class="hint" style="font-weight:600">样本与来源</p>
+    <p class="hint">${z?.fileName ? esc(z.fileName) : "样本 ZIP（含来源与许可清单）"}${z?.sizeBytes ? ` · ${(z.sizeBytes / 1024).toFixed(1)} KB` : ""}</p>
+    ${z?.sha256 ? `<p class="hint">SHA-256：<code>${esc(z.sha256)}</code></p>` : ""}
+    </div>`;
+  return h;
+}
+// 展示态建议的「回查」：点击 demo-ref-back 调适配器 backtrace，结果填入同卡 .refnet-body。
+function bindDisplayExtra() {
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest?.(".demo-ref-back");
+    if (!b) return;
+    const box = b.closest("details")?.querySelector(".refnet-body");
+    if (!box) return;
+    box.innerHTML = `<p class="hint">回查中…</p>`;
+    try {
+      const r = await api.backtrace(b.dataset.kind, b.dataset.id, "both");
+      const byKind = {};
+      for (const n of r.nodes) (byKind[n.kind] ??= []).push(n.label);
+      const rows = Object.entries(byKind).map(([k, arr]) => `<p class="hint"><b>${esc(fmtKind(k))}</b> ${arr.map(esc).join("、")}</p>`).join("");
+      box.innerHTML = `<div class="diffbox">${rows || `<p class="hint">无节点。</p>`}${(r.pending ?? []).length ? `<p class="hint">缺项：${r.pending.map(esc).join("；")}</p>` : ""}</div>`;
+    } catch (e) {
+      box.innerHTML = `<p class="hint">回查失败：${esc(String(e?.message ?? e))}</p>`;
+    }
+  });
+}
+const exerciseRequested = new URLSearchParams(location.search).has("exercise") || DISPLAY_CFG?.onlineExercise;
+let exerciseStarted = false;
+async function init() {
+  if (exerciseRequested && !exerciseStarted) {
+    try { await startExercise(); exerciseStarted = true; }
+    catch (error) { if (!DISPLAY_CFG) { bootFailure(error); return; } }
+  }
+  if (DISPLAY_CFG && !displayMode && !exerciseStarted) {
+    setStatus("读取展示课题…");
+    try { await installDisplayMode(); markDisplayUi(); }
+    catch (e) { bootFailure(e); return; }
+  }
+  refreshAiState().catch(() => {
+    const text = "暂时无法读取模型状态。";
+    window.__LOCUS_MODEL_STATUS__ = text;
+    window.LocusSettings?.refresh();
+    const panel = $("#ai-state-2");
+    if (panel) panel.textContent = text;
+  });
+  if ((exerciseStarted || DISPLAY_CFG) && !document.getElementById("exercise-reset")) {
+    const reset = document.createElement("button");
+    reset.type = "button"; reset.id = "exercise-reset"; reset.textContent = "重新体验";
+    reset.addEventListener("click", () => { if (allowNavigation()) location.reload(); });
+    document.getElementById("curtopic")?.insertAdjacentElement("afterend", reset);
+  }
+  bootstrap();
+}
 async function bootstrap() {
   setStatus("读取卷宗…");
-  try { await refresh(); clearError("mid"); clearBootState(); setStatus("就绪"); }
+  try { await refresh(); clearError("mid"); clearBootState(); setStatus("就绪"); if (location.hash.startsWith("#/")) applyRoute({ initial: true });
+    else syncRoute({ replace: true }); }
   catch (e) { bootFailure(e); }
 }
 
@@ -646,6 +369,10 @@ async function refresh() {
   if (ui.topicId && !state.topics.some((t) => t.id === ui.topicId)) ui.topicId = "";
   // A1：有课题即自动落到第一个（单课题自动选中；多课题默认首项，可页头切换）；无课题由中间区引导创建。
   if (!ui.topicId && state.topics.length >= 1) ui.topicId = state.topics[0].id;
+  // 展示模式：固定选中预存课题（忽略 localStorage 覆盖）。
+  if (DISPLAY_CFG) {
+    ui.topicId = state.topics.some((t) => t.id === DISPLAY_CFG.topicId) ? DISPLAY_CFG.topicId : (state.topics[0]?.id ?? "");
+  }
   if (ui.protocolId && !state.protocols.some((p) => p.id === ui.protocolId)) ui.protocolId = null;
   if (ui.executionId && !state.executions.some((e) => e.id === ui.executionId)) ui.executionId = null;
   if (ui.paperId && !state.papers.some((p) => p.id === ui.paperId)) { ui.paperId = null; ui.attId = null; }
@@ -657,6 +384,8 @@ async function refresh() {
   if (ui.kiView && !(state.knowledge?.items ?? []).some((e) => e.id === ui.kiView.id)) ui.kiView = null;
   if (ui.kzStruct && !state.cards.some((c) => c.id === ui.kzStruct)) ui.kzStruct = null;
   if (ui.cardOpen && !state.cards.some((c) => c.id === ui.cardOpen)) ui.cardOpen = null;
+  const f = DETAIL_ID_FIELD[ui.nav];
+  if (f && ui[f] && !detailExists(ui.nav, ui[f])) ui[f] = null;
   renderAll();
   clearBootState();
 }
@@ -702,6 +431,11 @@ const BINARY_DOC_EXT = new Set([".pdf", ".docx", ".doc", ".xlsx", ".xls"]);
 const fileExt = (name) => (String(name ?? "").toLowerCase().match(/\.[^.]+$/) ?? [""])[0];
 const isBinaryDoc = (name) => BINARY_DOC_EXT.has(fileExt(name));
 /** 解析状态徽标：非 ok 如实标出（needs_ocr/partial/failed 不谎报成功）。 */
+function scanControl(asset) {
+  if (!asset || !["needs_ocr", "partial"].includes(asset.parseStatus) || asset.mediaType !== "application/pdf") return "";
+  return `<div class="scan-controls"><label>待识别页码 <input type="number" min="1" max="2000" value="1" inputmode="numeric"></label>
+    <button type="button" data-scan-page="${esc(asset.id)}">识别此页</button><p class="action-feedback" role="status"></p></div>`;
+}
 function parseStatusText(parse) {
   const S = { ok: "解析完成", partial: "部分解析", needs_ocr: "需 OCR（无可提取文字）", unsupported: "格式不支持", failed: "解析失败" };
   return S[parse?.status] ?? parse?.status ?? "";
@@ -716,9 +450,33 @@ function humanError(e) {
   return { message: raw || "操作失败。", detail: raw };
 }
 function setError(panel, err) { errors[panel] = err; renderErrors(); }
-const notify = (panel, message, detail) => setError(panel, { panel, message, detail: detail ?? "", retry: null });
+const notify = (panel, message, detail) => {
+  setError(panel, { panel, message, detail: detail ?? "", retry: null });
+  showActionNotice(message, "error");
+};
 function clearError(panel) { errors[panel] = null; renderErrors(); }
 function clearAllErrors() { errors.left = errors.mid = errors.right = null; renderErrors(); }
+let actionNoticeTimer;
+function showActionNotice(message, kind = "ok") {
+  const notice = $("#action-notice");
+  if (!notice) return;
+  clearTimeout(actionNoticeTimer);
+  notice.hidden = false;
+  notice.dataset.kind = kind;
+  notice.querySelector("span").textContent = message;
+  if (kind === "ok") actionNoticeTimer = setTimeout(() => { notice.hidden = true; }, 4800);
+}
+$("#action-notice button")?.addEventListener("click", () => { $("#action-notice").hidden = true; });
+document.addEventListener("click", (event) => {
+  if (event.target.closest?.("[data-open-model-settings]")) window.LocusSettings?.open("models");
+});
+
+function inlineError(button, message) {
+  const el = button?.nextElementSibling;
+  if (!el?.classList.contains("action-feedback") || !el.isConnected) return false;
+  el.textContent = message;
+  return true;
+}
 function renderErrors() {
   for (const p of ["left", "mid", "right"]) { const el = $("#err-" + p); if (el) el.innerHTML = panelErrorHtml(errors[p]); }
 }
@@ -743,18 +501,33 @@ async function noteChangeHits(kind, id, fields) {
 
 /** 所有写操作：禁用按钮 + 处理中 + 错误内联 + 可重试。 */
 async function runBusy(btn, label, fn) {
-  if (ui.busy) { setStatus("另一项操作进行中，请稍候"); return false; }
+  if (ui.busy) { showActionNotice("另一项操作进行中，请稍候。", "error"); return false; }
+  const notice = $("#action-notice"); if (notice) notice.hidden = true;
   ui.busy = true;
-  const panel = PANEL_OF(btn); clearError(panel);
+  const panel = PANEL_OF(btn); clearError(panel); inlineError(btn, "");
   const old = btn?.textContent; if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "处理中…"; }
   lastAction = { label, run: () => runBusy(btn, label, fn) };
   setStatus(`${label}…`);
   try {
     await fn();
     if ($("#status").textContent === `${label}…`) setStatus(`${label}完成`);
+    if (btn) {
+      const message = $("#status").textContent;
+      if (!/失败|无法|未配置|待补/.test(message)) showActionNotice(message);
+    }
     return true;
   }
-  catch (e) { const h = humanError(e); setStatus(`${label}失败`); setError(panel, { panel, message: `${label}失败：${h.message}`, detail: h.detail, retry: lastAction.run }); return false; }
+  catch (e) {
+    const h = humanError(e);
+    setStatus(`${label}失败`);
+    const rowError = btn?.closest(".steptbl [data-step]")?.querySelector(".rowerr");
+    if (rowError) { rowError.hidden = false; rowError.textContent = h.message; }
+    else if (!inlineError(btn, h.message)) {
+      setError(panel, { panel, message: `${label}失败：${h.message}`, detail: h.detail, retry: lastAction.run });
+      showActionNotice(h.message, "error");
+    }
+    return false;
+  }
   finally { ui.busy = false; if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = old; } }
 }
 
@@ -763,6 +536,8 @@ let aiActive = 0;
 const AI_MAX = 1;
 const aiWaiters = [];
 async function runJob(btn, label, fn) {
+  const scope = routeScrollKey();
+  const inView = () => scope === routeScrollKey();
   const old = btn?.textContent;
   if (aiActive >= AI_MAX) {
     if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "排队中…"; }
@@ -771,14 +546,28 @@ async function runJob(btn, label, fn) {
     if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = old; }
   }
   aiActive++;
-  const panel = PANEL_OF(btn); clearError(panel);
+  const panel = PANEL_OF(btn);
+  if (inView()) clearError(panel);
+  inlineError(btn, "");
   if (btn) { btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "后台运行中…"; }
-  setStatus(`${label}…`);
+  if (inView()) setStatus(`${label}…`);
   try {
     await fn();
-    if ($("#status").textContent === `${label}…`) setStatus(`${label}完成`);
+    if (inView() && $("#status").textContent === `${label}…`) {
+      setStatus(`${label}完成`);
+      showActionNotice(`${label}完成`);
+    }
   }
-  catch (e) { const h = humanError(e); setStatus(`${label}失败`); setError(panel, { panel, message: `${label}失败：${h.message}`, detail: h.detail, retry: () => runJob(btn, label, fn) }); }
+  catch (e) {
+    if (inView()) {
+      const h = humanError(e);
+      setStatus(`${label}失败`);
+      if (!inlineError(btn, h.message)) {
+        setError(panel, { panel, message: `${label}失败：${h.message}`, detail: h.detail, retry: () => runJob(btn, label, fn) });
+        showActionNotice(h.message, "error");
+      }
+    }
+  }
   finally {
     if (btn) { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = old; }
     aiActive--; const next = aiWaiters.shift(); if (next) next();
@@ -787,257 +576,187 @@ async function runJob(btn, label, fn) {
 
 function currentAsset() { return state.assets.find((a) => a.id === ui.assetId) ?? null; }
 
-// ── 课题子页（总览 ⇄ 子问题详情）与返回 ──
-function openSubq(id) {
-  if (!id || id === ui.subqId) return;
-  if (!guardLeave()) return;
-  ui.topicPane = "subq"; ui.subqId = id;
-  renderAll();
-}
-function backFromSubq() {
-  if (!guardLeave()) return;
-  ui.topicPane = "overview"; ui.subqId = null;
-  renderAll();
-}
-
-// ── 文献：管理页 ⇄ 阅读页（相互独立）──
-function openPaperRead(id) {
-  if (!id) return;
-  if (!guardLeave()) return;
-  ui.paperId = id; ui.attId = null; ui.paperView = "read";
-  renderAll();
-}
-function backToPaperManage() {
-  if (!guardLeave()) return;
-  ui.paperView = "manage";
-  renderAll();
-}
-
-// ── 方案：管理页 ⇄ 详情页（实验图）──
-function openProtocolDetail(id) {
-  if (!id) return;
-  if (!guardLeave()) return;
-  ui.protocolId = id; ui.protocolView = "detail"; ui.protocolEdit = false; ui.viewRev = null; ui.stepSel = null;
-  renderAll();
-}
-function backToProtocolManage() {
-  if (!guardLeave()) return;
-  ui.protocolView = "manage"; ui.protocolEdit = false;
-  renderAll();
-}
-
-// ── 记录：执行总览 ⇄ 执行详情（数据表复用全屏工作区，样品管理在工具区）──
-function openExecutionDetail(id) {
-  if (!id) return;
-  if (!guardLeave()) return;
-  ui.executionId = id; ui.recordView = "detail"; ui.sampleView = "overview"; ui.sampleId = null; ui.assetId = null; ui.editEventId = null; ui.pauseSuggest = null; ui.prepExtra = 0;
-  renderAll();
-}
-function backToRecordOverview() {
-  if (!guardLeave()) return;
-  ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null; ui.assetId = null;
-  renderAll();
-}
-
-// ── 记录：样品总览 ⇄ 样品详情子页（记录总览内的二级子页；与执行详情互斥）──
-function openSampleDetail(id) {
-  if (!id) return;
-  if (!guardLeave()) return;
-  ui.recordView = "overview"; ui.executionId = null; ui.sampleId = id; ui.sampleView = "detail";
-  renderAll();
-}
-function backToSampleOverview() {
-  if (!guardLeave()) return;
-  ui.sampleView = "overview"; ui.sampleId = null;
-  renderAll();
-}
-/** 样品详情里的「来源方案」回链：跨卷跳转到方案详情（重置记录/样品子页状态）。 */
-function jumpToProtocolDetail(pid) {
-  if (!pid) return;
-  if (!guardLeave()) return;
-  ui.nav = "protocol"; ui.protocolId = pid; ui.protocolView = "detail"; ui.protocolEdit = false;
-  ui.stepSel = null; ui.viewRev = null;
-  ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null; ui.executionId = null;
-  renderAll();
-}
-
-// ── 对话：会话管理 ⇄ 聊天 ──
-function openChatDetail(id) {
-  if (!id) return;
-  if (!guardLeave()) return;
-  ui.chatId = id; ui.chatView = "chat";
-  chatScrollBottomPending = true; // 打开会话定位到最新消息
-  renderAll();
-}
-function backToChatManage() {
-  if (!guardLeave()) return;
-  ui.chatView = "manage";
-  renderAll();
-}
-
-// ── 知识：骨架总览（大容器占位「尚未接入」）⇄ 现有审阅流程 ──
-
-// ── 浏览器返回保护（§5.1：历史栈集成，不引入路由库）──
-let historyReady = false;
-let suppressHistory = false;
-let suppressPop = false;
-let lastPushedKey = "";
-function pageState() { return { nav: ui.nav, topicId: ui.topicId, topicPane: ui.topicPane, subqId: ui.subqId, paperView: ui.paperView, paperId: ui.paperId, protocolView: ui.protocolView, protocolId: ui.protocolId, recordView: ui.recordView, executionId: ui.executionId, sampleView: ui.sampleView, sampleId: ui.sampleId, chatView: ui.chatView, chatId: ui.chatId }; }
-/** 页面状态变化时写入一条历史；首次替换、后台刷新/主题/动画不入历史。 */
-function syncHistory() {
-  if (suppressHistory) return;
-  const st = pageState();
-  const key = JSON.stringify(st);
-  if (!historyReady) { try { history.replaceState(st, ""); } catch {} historyReady = true; lastPushedKey = key; return; }
-  if (key === lastPushedKey) return;
-  try { history.pushState(st, ""); } catch {}
-  lastPushedKey = key;
-}
-function applyPageState(st) {
-  ui.nav = st.nav; ui.topicId = st.topicId ?? ""; ui.topicPane = st.topicPane ?? "overview";
-  ui.subqId = state.subquestions.some((q) => q.id === st.subqId) ? st.subqId : null;
-  if (ui.topicPane === "subq" && !ui.subqId) ui.topicPane = "overview";
-  ui.paperId = state.papers.some((p) => p.id === st.paperId) ? st.paperId : null;
-  ui.paperView = st.paperView === "read" && ui.paperId ? "read" : "manage";
-  ui.protocolId = state.protocols.some((p) => p.id === st.protocolId) ? st.protocolId : null;
-  ui.protocolView = st.protocolView === "detail" && ui.protocolId ? "detail" : "manage";
-  ui.protocolEdit = false;
-  ui.executionId = state.executions.some((e) => e.id === st.executionId) ? st.executionId : null;
-  ui.recordView = st.recordView === "detail" && ui.executionId ? "detail" : "overview";
-  ui.sampleId = state.samples.some((s) => s.id === st.sampleId) ? st.sampleId : null;
-  ui.sampleView = st.sampleView === "detail" && ui.sampleId && ui.recordView !== "detail" ? "detail" : "overview";
-  ui.chatId = state.chats.some((c) => c.id === st.chatId) ? st.chatId : null;
-  ui.chatView = st.chatView === "chat" && ui.chatId ? "chat" : "manage";
-  if (ui.nav === "chat" && ui.chatView === "chat") chatScrollBottomPending = true; // 后退进聊天：定位到最新
-  ui.highlight = null; ui.cell = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false;
-  ui.stepSel = null; ui.viewRev = null; ui.editEventId = null; ui.pauseSuggest = null; ui.prepExtra = 0;
-  renderAll();
-}
-window.addEventListener("popstate", (ev) => {
-  if (suppressPop) { suppressPop = false; lastPushedKey = JSON.stringify(pageState()); return; } // 取消离开后 go(1) 回到本页，忽略这一次
-  const st = ev.state;
-  if (!st || typeof st !== "object" || !st.nav) return; // 越过应用首条历史 → 交回浏览器，仍受 beforeunload 保护
-  if (!guardLeave()) {
-    // 取消离开：用 go(1) 恢复历史位置（不截断前进历史）
-    suppressPop = true;
-    try { history.go(1); } catch {}
-    return;
-  }
-  suppressHistory = true;
-  applyPageState(st);
-  suppressHistory = false;
-  lastPushedKey = JSON.stringify(pageState());
-});
-
 /** 切换前脏检查；返回 true 表示可离开。 */
 function guardLeave() {
   if (!ui.dirty) return true;
-  if (confirm("当前有未保存的编辑，确定离开？未保存内容会丢失。")) { setDirty(false); return true; }
+  if (confirm("当前有未保存的编辑，确定离开？")) { setDirty(false); return true; }
   return false;
 }
 
 /** 切换卷目：统一清掉上一页的临时选择，避免跨页残留。 */
 const navScrollPositions = new Map();
-let navTransitionId = 0;
-function navPanes() { return [document.querySelector(".pane.left"), document.querySelector(".pane.mid"), document.querySelector(".pane.right")]; }
+const NAVS = ["topic", "literature", "experiments", "papers", "knowledge", "protocol", "record", "sample", "analysis", "database", "chat", "library"];
+const EXPERIMENT_PAGES = [["protocol", "方案"], ["record", "记录"], ["sample", "样品管理"]];
+const DETAIL_ID_FIELD = { papers: "paperId", protocol: "protocolId", record: "executionId", sample: "sampleId", analysis: "taskId", chat: "chatId", knowledge: "kzReviewId", experiments: "experimentTab" };
+function currentDetailId() {
+  if (ui.nav === "papers" && ui.paperManageId) return "manage/" + ui.paperManageId;
+  return ui[DETAIL_ID_FIELD[ui.nav]] || null;
+}
+function onManagementList() { return Boolean(MANAGED[ui.nav] && (!currentDetailId() || ui.nav === "papers" && ui.paperManageId)); }
+function routeScrollKey() { return JSON.stringify([ui.topicId, ui.nav, currentDetailId()]); }
+function navPanes() { return [...$$(".app .pane")]; }
 function saveNavScroll() {
-  navScrollPositions.set(ui.nav, navPanes().map((el) => el.scrollTop));
+  captureKnowledgePosition();
+  navScrollPositions.set(routeScrollKey(), navPanes().map((el) => el.scrollTop));
 }
 function restoreNavScroll() {
-  const positions = navScrollPositions.get(ui.nav);
+  const positions = navScrollPositions.get(routeScrollKey());
   navPanes().forEach((el, i) => { el.scrollTop = positions?.[i] ?? 0; });
+  restoreKnowledgePosition({ focus: ui.nav === "knowledge" && !ui.kzReviewId });
 }
-async function activateNav(kind) {
-  if (kind === ui.nav || !guardLeave()) return;
-  const id = ++navTransitionId;
-  const panes = navPanes();
-  saveNavScroll();
-  panes.forEach((el) => el.getAnimations().forEach((a) => a.cancel()));
-  if (!prefersReducedMotion()) {
-    await Promise.all(panes.map((el) => {
-      const style = getComputedStyle(el);
-      return el.animate([
-        { opacity: Number(style.opacity), transform: style.transform },
-        { opacity: 0, transform: "translateY(-3px)" },
-      ], { duration: 120, easing: "ease-in" }).finished.catch(() => {});
-    }));
+
+function detailExists(nav, id) {
+  if (nav === "papers" && id.startsWith("manage/")) id = id.slice(7);
+  if (nav === "experiments") return EXPERIMENT_PAGES.some(([page]) => page === id);
+  if (nav === "knowledge") return knowledgeReviewPaper(state, ui.topicId, id) !== null;
+  const pool = { papers: state.papers, protocol: state.protocols, record: state.executions, sample: state.samples, analysis: state.analysisTasks, chat: state.chats }[nav];
+  return pool?.some((item) => item.id === id && (!ui.topicId || (nav === "papers"
+    ? !item.topicIds.length || item.topicIds.includes(ui.topicId)
+    : item.topicId === ui.topicId))) ?? false;
+}
+function syncRoute({ replace = false, parent = false } = {}) {
+  const id = currentDetailId();
+  const hash = ui.nav === "topic" && !id ? "" : `#/${ui.nav}${id ? "/" + encodeURIComponent(id) : ""}`;
+  const route = { locus: true, nav: ui.nav, id, topicId: ui.topicId, parent };
+  if (location.hash === hash && history.state?.locus && !replace) return;
+  history[replace ? "replaceState" : "pushState"](route, "", location.pathname + location.search + hash);
+}
+function allowNavigation() {
+  return guardLeave() && (ui.nav !== "knowledge" || kzLeaveGuard());
+}
+function setView(nav, id) {
+  const from = ui.nav;
+  ui.nav = nav;
+  if (from !== nav && nav === "knowledge") ui.kzPreferPending = true;
+  if (from === "knowledge" && nav !== from) ui.kzReviewId = null;
+  if (from !== nav) { ui.tableId = null; ui.cell = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false; }
+  ui.createOpen = false; ui.toolsOpen = false; ui.paperManageId = null;
+  if (from !== nav || (nav === "chat" && id !== ui.chatId)) { ui.chatCite = null; ui.chatScopeOpen = false; }
+  if (from !== nav || (nav === "record" && id !== ui.executionId)) ui.recordImage = null;
+  ui.highlight = null; ui.stepSel = null; ui.stepEditing = false; ui.viewRev = null; ui.editEventId = null;
+  ui.pauseSuggest = null; ui.prepExtra = 0; ui.reportId = null; ui.kiView = null;
+  if (nav === "papers") { ui.attId = null; ui.assetId = null; }
+  if (nav === "record") ui.assetId = null;
+  if (DETAIL_ID_FIELD[nav]) ui[DETAIL_ID_FIELD[nav]] = nav === "experiments" ? id ?? "protocol" : id;
+  if (nav === "papers" && id?.startsWith("manage/")) { ui.paperManageId = id.slice(7); ui.paperId = null; }
+  if (nav === "knowledge" && id) {
+    ui.paperId = knowledgeReviewPaper(state, ui.topicId, id) || ui.paperId;
+    ui.kzPanel = "cards"; ui.kzQuote = 0; ui.kzMobilePane = "card";
   }
-  if (id !== navTransitionId) return;
+}
+
+function applyRoute({ initial = false } = {}) {
+  if (!initial && !allowNavigation()) { syncRoute({ replace: true }); return; }
+  const match = /^#\/([\w-]+)(?:\/(.+))?$/.exec(location.hash);
+  const nav = match && NAVS.includes(match[1]) ? match[1] : "topic";
+  let id = null;
+  try { id = match?.[2] ? decodeURIComponent(match[2]) : null; } catch { /* malformed link */ }
+  saveNavScroll();
+  const topic = history.state?.topicId;
+  if (!DISPLAY_CFG && topic && state.topics.some((t) => t.id === topic)) ui.topicId = topic;
+  setView(nav, id && detailExists(nav, id) ? id : null);
   clearAllErrors();
-  ui.nav = kind; ui.highlight = null; ui.cell = null; ui.tableId = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false;
-  ui.stepSel = null; ui.viewRev = null; ui.editEventId = null; ui.pauseSuggest = null; ui.prepExtra = 0;
-  ui.topicPane = "overview"; ui.subqId = null; ui.paperView = "manage";
-  ui.protocolView = "manage"; ui.protocolEdit = false;
-  ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null;
-  ui.chatView = "manage";
   renderAll();
   restoreNavScroll();
-  if (prefersReducedMotion()) return;
-  await Promise.all(panes.map((el) => el.animate([
-    { opacity: 0, transform: "translateY(6px)" },
-    { opacity: 1, transform: "translateY(0)" },
-  ], { duration: 200, easing: "cubic-bezier(.2,.8,.2,1)" }).finished.catch(() => {})));
+  syncRoute({ replace: true, parent: Boolean(history.state?.parent && id && currentDetailId()) });
+}
+function backToList() {
+  if (!currentDetailId() || !allowNavigation()) return;
+  if (history.state?.locus && history.state.parent) { history.back(); return; }
+  if (ui.nav === "sample") activateNav("experiments", { id: "sample", guard: false });
+  else activateNav(ui.nav, { guard: false });
+}
+window.addEventListener("popstate", () => applyRoute());
+
+// ── 课题切换唯一入口：记录/恢复视图，按新课题校验失效选择 ────────────────
+function switchTopic(nextId) {
+  if (nextId === ui.topicId) return;
+  if (!allowNavigation()) { renderShell(); return; }
+  (ui.topicViews ??= {})[ui.topicId] = { nav: ui.nav, paperId: ui.paperId, protocolId: ui.protocolId, executionId: ui.executionId, taskId: ui.taskId, chatId: ui.chatId };
+  clearAllErrors();
+  saveNavScroll();
+  ui.topicId = nextId;
+  ui.kzReviewId = null; ui.paperManageId = null; ui.createOpen = false; ui.toolsOpen = false;
+  ui.libraryCategory = ""; ui.libraryQuery = ""; ui.libraryPaper = ""; ui.libraryCompare = []; ui.libraryTreePage = 0;
+  ui.chatCite = null; ui.chatScopeOpen = false; ui.recordImage = null;
+  const keep = ui.topicViews[nextId] ?? {};
+  ui.assetId = null; ui.attId = null; ui.highlight = null; ui.cell = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false;
+  ui.paperId = state.papers.some((p) => p.id === keep.paperId && (!nextId || (p.topicIds ?? []).includes(nextId))) ? keep.paperId : null;
+  ui.protocolId = state.protocols.some((p) => p.id === keep.protocolId && p.topicId === nextId) ? keep.protocolId : null;
+  ui.executionId = state.executions.some((e) => e.id === keep.executionId && e.topicId === nextId) ? keep.executionId : null;
+  ui.taskId = state.analysisTasks.some((t) => t.id === keep.taskId && t.topicId === nextId) ? keep.taskId : null;
+  ui.chatId = state.chats.some((c) => c.id === keep.chatId && c.topicId === nextId) ? keep.chatId : null;
+  ui.reportId = null; ui.stepSel = null; ui.viewRev = null;
+  // 不清 kzJob：任务按课题/文献归属在 lib（kzJobMatches）中过滤；离开/返回由 run 记录找回。
+  if (ui.anSel) ui.anSel = {};
+  renderAll();
+  restoreNavScroll();
+  syncRoute({ replace: true });
+}
+
+function activateNav(kind, { id = null, guard = true } = {}) {
+  if (!NAVS.includes(kind)) return;
+  if (kind === "experiments" && !id) id = ui.experimentTab ?? "protocol";
+  if (id && !detailExists(kind, id)) return;
+  if (kind === ui.nav && currentDetailId() === id) return;
+  if (guard && !allowNavigation()) return;
+  const samePage = kind === ui.nav;
+  const withinKnowledge = samePage && kind === "knowledge" && Boolean(id && currentDetailId());
+  const parent = Boolean(id && ((samePage && (!currentDetailId() || (withinKnowledge && history.state?.parent))) ||
+    ["literature", "experiments"].includes(ui.nav)));
+  saveNavScroll();
+  clearAllErrors();
+  setView(kind, id);
+  renderAll();
+  restoreNavScroll();
+  syncRoute({ parent, replace: withinKnowledge });
 }
 
 function renderAll() {
   if (["连接中…", "读取卷宗…"].includes($("#status").textContent)) setStatus("就绪");
-  const mid = midScroller();
-  if (lastListKey !== null && mid) viewScroll.set(lastListKey, mid.scrollTop); // 离开前记住列表滚动
-  if (lastWasChatDetail && mid && !chatScrollBottomPending) chatScrollSaved = mid.scrollTop; // 记住聊天阅读位置
   renderShell();
   renderMiddle(); renderRight();
-  const m2 = midScroller();
-  if (m2) {
-    if (isListView()) m2.scrollTop = viewScroll.get(listKey()) ?? 0;
-    else if (ui.nav === "chat" && ui.chatView === "chat") { m2.scrollTop = chatScrollBottomPending ? m2.scrollHeight : chatScrollSaved; chatScrollBottomPending = false; }
-    else m2.scrollTop = 0; // 其余详情页从顶部开始
-  }
-  lastListKey = isListView() ? listKey() : null;
-  lastWasChatDetail = ui.nav === "chat" && ui.chatView === "chat";
   saveUi();
-  syncHistory();
 }
-/** 中栏滚动容器：实际滚动的是 .pane.mid（#mid-content 是内容层）。 */
-function midScroller() { return document.querySelector(".pane.mid"); }
-/** 列表页（有可恢复的滚动/筛选）：六个模块的管理/总览态（含知识页：返回后保留列表位置）。 */
-function isListView() {
-  return (ui.nav === "topic" && ui.topicPane !== "subq")
-    || (ui.nav === "papers" && ui.paperView !== "read")
-    || (ui.nav === "protocol" && ui.protocolView !== "detail")
-    || (ui.nav === "record" && ui.recordView !== "detail" && ui.sampleView !== "detail")
-    || (ui.nav === "knowledge")
-    || (ui.nav === "chat" && ui.chatView !== "chat");
-}
-function listKey() { return `${ui.nav}|${ui.topicId}`; }
-function isNearBottomMid() { const el = midScroller(); return Boolean(el) && (el.scrollHeight - el.scrollTop - el.clientHeight < 48); }
 
 /** 外壳：页头当前课题、侧栏（导航＋本页列表）、中间「＋新建」区、分区报错。 */
 function renderShell() {
   $("#curtopic").innerHTML = topbarTopicHtml(state, ui);
   const kz = ui.nav === "knowledge";
-  if (!kz) ui.kzJob = null;
-  if (kz && !ui.paperId && state.papers.length) ui.paperId = state.papers[0].id;
-  if (ui.nav === "papers" && !ui.paperId) {
-    const pool = state.papers.filter((p) => !ui.topicId || p.topicIds.includes(ui.topicId) || !p.topicIds.length);
-    if (pool.length) ui.paperId = pool[0].id;
+  // 不清 kzJob：任务按课题/文献归属在 lib（kzJobMatches）中过滤，离开/返回由 run 记录找回。
+  if (kz && !state.papers.some((p) => p.id === ui.paperId && (!ui.topicId || p.topicIds.includes(ui.topicId)))) {
+    const papers = state.papers.filter((paper) => !ui.topicId || paper.topicIds.includes(ui.topicId));
+    ui.paperId = (papers.find((paper) => readableAttachments(state, paper.id).length) ?? papers[0])?.id ?? null;
   }
-  // B5：进入分析页自动打开最近的分析任务
-  if (ui.nav === "analysis" && !ui.taskId) {
-    const ts = state.analysisTasks.filter((t) => !ui.topicId || t.topicId === ui.topicId).slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    if (ts.length) ui.taskId = ts[0].id;
+  // 文献卷目进入即显示管理列表；只有点条目（或 #/papers/:id 详情路由）才进阅读页。
+  if (ui.nav === "chat" && !ui.chatId && !ui.chatList) {
+    ui.chatId = state.chats.filter((c) => c.topicId === ui.topicId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id ?? null;
   }
-  document.querySelector(".app").classList.toggle("mode-knowledge", kz);
-  document.querySelector(".app").dataset.layout = layoutOf();
+  const shell = document.querySelector(".app");
+  shell.classList.toggle("mode-library", ui.nav === "library");
+  shell.classList.toggle("mode-workbench-landing", ["literature", "experiments", "database", "library"].includes(ui.nav));
+  renderSectionNavigation();
+  shell.classList.toggle("mode-data-workbench", ui.nav === "analysis" && Boolean(ui.taskId));
+  shell.classList.toggle("mode-chat", ui.nav === "chat" && Boolean(ui.chatId));
+  shell.classList.toggle("mode-knowledge", kz);
+  shell.classList.toggle("mode-managed", Boolean(MANAGED[ui.nav]) || ui.nav === "sample");
+  shell.classList.toggle("mode-sample-detail", ui.nav === "sample");
+  shell.classList.toggle("mode-management-list", onManagementList());
+  shell.classList.toggle("mode-paper-admin", Boolean(onManagementList() && ui.nav === "papers" && ui.paperManageId));
   document.querySelector(".app").classList.remove("nav-mini");
   $("#navrail").hidden = true;
   $("#nav").hidden = false;
   $("#nav").innerHTML = navHtml(ui, false);
   $("#nav").classList.remove("collapsed");
   $("#kz-left").hidden = !kz;
-  if (kz) $("#kz-left").innerHTML = knowledgeLeftHtml(state, ui);
-  $("#sec-materials").hidden = kz;
+  $("#kz-left").replaceChildren();
+  $("#sec-materials").hidden = kz || ui.nav === "library";
   $("#materials-title").textContent = ui.nav === "topic" ? "课题目录" : ({ papers: "论文条目", protocol: "方案", record: "执行", analysis: "分析任务", chat: "对话会话" }[ui.nav] ?? "材料");
-  $("#material-list").innerHTML = kz ? "" : sidebarListHtml(state, ui);
+  $("#material-list").innerHTML = kz || ui.nav === "library" ? "" : sidebarListHtml(state, ui) +
+    (ui.nav === "chat" && ui.chatId ? '<button type="button" class="quiet" data-chat-list>会话管理</button>' : "");
+  const backBtn = $("#detail-back");
+  if (backBtn) backBtn.hidden = ui.nav !== "sample" && (!MANAGED[ui.nav] || ui.nav === "chat" || !currentDetailId());
+  if (ui.nav === "record" && ui.executionId && Object.keys(ui.stepDrafts[ui.executionId] ?? {}).length) setDirty(true);
   renderCreateArea();
   renderErrors();
 }
@@ -1045,33 +764,47 @@ function renderShell() {
 /** 中间「＋新建」区：本页的新建/上传表单与工具（不再放侧栏）。 */
 function renderCreateArea() {
   const box = $("#create-area"), tools = $("#tools-area");
-  if (ui.nav === "record") {
-    box.innerHTML = ""; tools.innerHTML = "";
-    if (ui.recordView === "detail") box.innerHTML = `<div class="detail-bar"><button class="back-btn" type="button" data-rec-back>← 返回记录总览</button><span class="hint">执行详情；数据表与样品在总览与左下列表管理。</span></div>`;
-    else if (ui.sampleView === "detail") box.innerHTML = `<div class="detail-bar"><button class="back-btn" type="button" data-smp-back>← 返回记录总览</button><span class="hint">样品详情子页；改名、追加状态、新建测量在「样品」工具区操作。</span></div>`;
-    else renderRecordImport(box);
-    renderRecordTools(tools);
-    return;
-  }
-  if (ui.nav === "chat") {
-    box.innerHTML = ""; tools.innerHTML = "";
-    if (ui.chatView === "chat") box.innerHTML = `<div class="detail-bar"><button class="back-btn" type="button" data-chat-back>← 返回会话列表</button><span class="hint">范围与建议采纳见右栏。</span></div>`;
-    return;
-  }
-  // 课题页、文献页（管理/阅读分离，表单移入按需流程）不走通用创建区。
-  if (ui.nav === "topic" || ui.nav === "papers" || (ui.nav === "knowledge" && !state.papers.length)) { box.innerHTML = ""; tools.innerHTML = ""; return; }
   box.innerHTML = ""; tools.innerHTML = "";
+  box.hidden = true; tools.hidden = true;
+  if (ui.nav === "experiments") {
+    if (!ui.createOpen || state.display?.readOnly) return;
+    box.hidden = false;
+    if (ui.experimentTab === "protocol") renderProtocolImport(box);
+    else if (ui.experimentTab === "record") renderRecordImport(box);
+    else box.innerHTML = sampleCreateHtml();
+    box.querySelector("details")?.setAttribute("open", "");
+    return;
+  }
+  if (["topic", "library", "literature", "database", "sample"].includes(ui.nav) || (ui.nav === "knowledge" && !ui.paperId)) return;
+  if (MANAGED[ui.nav]) {
+    if (!onManagementList() || ui.nav === "chat" || state.display?.readOnly) return;
+    if (ui.createOpen) {
+      box.hidden = false;
+      renderImportBox(box);
+      box.querySelector("details")?.setAttribute("open", "");
+    }
+    if (ui.toolsOpen) { tools.hidden = false; renderLitTools(tools); }
+    return;
+  }
+  if (ui.nav === "knowledge") {
+    if (!state.display?.readOnly && ui.createOpen && !ui.kzReviewId) {
+      box.hidden = false;
+      renderImportBox(box);
+    }
+    return;
+  }
+  if (ui.nav === "analysis" && (state.display?.readOnly || (currentTask(state, ui) && !ui.createOpen))) return;
+  box.hidden = false; tools.hidden = false;
   renderImportBox(box);
   renderLitTools(tools);
 }
 
 function renderImportBox(box) {
-  if (ui.nav === "papers") { box.innerHTML = ""; return; } // 文献页表单移入管理页按需流程
+  if (ui.nav === "papers") { renderPaperForm(box); return; }
   if (ui.nav === "knowledge") { renderKnowledgeForm(box); return; }
-  if (ui.nav === "protocol") { box.innerHTML = ""; return; } // 方案新建/导入移入方案管理页按需流程
+  if (ui.nav === "protocol") { renderProtocolImport(box); return; }
   if (ui.nav === "record") { renderRecordImport(box); return; }
   if (ui.nav === "analysis") { renderAnalysisForm(box); return; }
-  if (ui.nav === "chat") { box.innerHTML = ""; return; } // 会话新建移入会话管理页按需流程
   box.innerHTML = "";
 }
 const EMPTY_META = {
@@ -1101,94 +834,87 @@ function midEmpty(kind, title, desc) {
   c.classList.add("is-empty");
   c.innerHTML = emptyStateHtml(kind, title, desc);
 }
-// ── 分析页上下文地图（只读）：取自 /api/analysis/tasks/:id/map（后端 buildNetwork），前端不补造节点/边。 ──
-let anMapSeq = 0;
-function anMapKey() { const t = currentTask(state, ui); return `${ui.topicId || ""}|${t?.id ?? ""}`; }
-function loadAnalysisMap({ force = false } = {}) {
-  if (ui.nav !== "analysis") return;
-  const t = currentTask(state, ui);
-  if (!t) { ui.anMap = null; return; }
-  const key = anMapKey();
-  const prev = ui.anMap;
-  if (!force && prev && prev.key === key && !prev.dirty) return;
-  const seq = ++anMapSeq;
-  ui.anMap = { status: "loading", key, data: prev?.key === key ? prev.data : null, dirty: false };
-  api.analysisTaskMap(t.id).then((data) => {
-    if (seq !== anMapSeq) return;
-    ui.anMap = { status: "ready", key, data, dirty: false };
-    if (ui.nav === "analysis") renderMiddle();
-  }).catch((e) => {
-    if (seq !== anMapSeq) return;
-    ui.anMap = { status: e?.status === 404 || e?.status === 405 ? "unwired" : "error", key, data: null, dirty: false, message: e?.message };
-    if (ui.nav === "analysis") renderMiddle();
-  });
-}
-function invalidateAnalysisMap() { if (ui.anMap) ui.anMap = { ...ui.anMap, dirty: true }; }
-
 function renderMiddle() {
   const note = $("#mid-note"), content = $("#mid-content");
+  databaseBrowser?.destroy();
+  databaseBrowser = null;
   document.body.dataset.nav = ui.nav;
-  const kzLibrary = ui.nav === "knowledge" && ui.kzPanel === "library";
-  document.querySelector(".pane.mid").classList.toggle("kz-lib-first", kzLibrary);
-  document.querySelector(".app").classList.toggle("kz-library", kzLibrary);
-  content.classList.remove("is-empty", "rich", "reader");
+  content.classList.remove("is-empty", "rich");
   content.classList.toggle("kzw", ui.nav === "knowledge");
   if (ui.nav === "topic") {
-    note.hidden = true;
-    if (!state.topics.length) {
-      $("#mid-title").textContent = "课题";
-      content.innerHTML = emptyTopicGuideHtml();
-      content.classList.add("rich");
-      return;
-    }
-    if (ui.topicPane === "subq") {
-      const s = state.subquestions.find((x) => x.id === ui.subqId);
-      $("#mid-title").textContent = "子问题";
-      content.innerHTML = subqDetailHtml(state, ui);
-      content.classList.add("rich");
-      if (!s) ui.topicPane = "overview";
-      return;
-    }
-    const t = state.topics.find((x) => x.id === ui.topicId);
     $("#mid-title").textContent = "课题";
-    content.innerHTML = t
-      ? topicFlowHtml(state, ui) + topicOverviewHtml(state, ui) + subqBlockHtml(state, ui)
-      : `<div class="empty-guide" data-empty="topic-pick"><div class="empty-seal" aria-hidden="true">课</div>
-          <div class="eyebrow">未选课题</div><h2>尚未选择课题</h2>
-          <p class="empty-sub">用顶栏「切换」选一个课题，或新建一个。</p></div>`;
+    note.hidden = true;
+    content.innerHTML = state.topics.length
+      ? topicOverviewHtml(state, ui) + '<div class="workbench-topic-actions"><button type="button" class="primary" data-workbench-link="analysis">查看数据</button></div>' +
+        topicFlowHtml(state, ui) + subqBlockHtml(state, ui)
+      : emptyTopicGuideHtml();
     content.classList.add("rich");
     return;
   }
+  if (ui.nav === "literature" || ui.nav === "experiments") {
+    $("#mid-title").textContent = ui.nav === "literature" ? "文献" : "实验";
+    note.hidden = true;
+    content.classList.add("rich");
+    if (ui.nav === "literature") { content.innerHTML = literatureDeskHtml(state, ui); return; }
+    const assets = {
+      protocol: "/assets/paper/workbench/experiment-plan.webp",
+      record: "/assets/paper/workbench/experiment-record.webp",
+      sample: "/assets/paper/workbench/experiment-sample.webp",
+      search: "/assets/paper/workbench/experiment-search.webp",
+    };
+    const options = { assets, single: true, externalToolbar: true };
+    content.innerHTML = experimentOverviewHtml(state, ui, options);
+    bindExperimentOverview(content.firstElementChild, {
+      state: () => state,
+      ui,
+      options,
+      openExperiment(kind, id) { activateNav(kind, { id }); },
+    });
+    return;
+  }
+  if (onManagementList()) {
+    $("#mid-title").textContent = MANAGED[ui.nav].title;
+    note.hidden = true;
+    content.classList.add("rich");
+    content.innerHTML = managementHtml(state, ui);
+    return;
+  }
   if (ui.nav === "papers") {
-    if (ui.paperView === "read" && currentPaper()) return renderPaperRead(content, note);
-    ui.paperView = "manage";
-    return renderPaperManage(content, note);
+    const p = currentPaper();
+    const att = currentAttachment();
+    $("#mid-title").textContent = att ? `文献原文 · ${state.assets.find((a) => a.id === att.assetId)?.name ?? ""}` : "文献原文";
+    if (!p) { note.hidden = true; $("#mid-title").textContent = "文献条目"; midEmpty("papers", state.papers.length ? "还没有选择论文条目" : "还没有论文条目", "在左栏创建条目，或在上方导入题录；附件在右栏管理。"); return; }
+    if (!att) { note.hidden = true; midEmpty("papers", "这个条目还没有附件", "在右栏导入正文或补充材料；导入后这里显示可定位的原文。"); return; }
+    const asset = state.assets.find((a) => a.id === att.assetId);
+    note.hidden = false; note.textContent = `角色：${ROLE_LABEL[att.role]}${att.version ? " · 版本 " + att.version : ""} · 原件 ${asset?.bytes ?? 0}B`;
+    content.innerHTML = esc(asset?.text ?? "");
+    return;
   }
   if (ui.nav === "knowledge") {
-    $("#mid-title").textContent = ui.kzPanel === "library" ? "知识总览" : ui.kzPanel === "themes" ? "主题" : "卡片审阅";
+    $("#mid-title").textContent = "知识积累";
     note.hidden = true;
-    if (!state.papers.length && ui.kzPanel !== "library" && !(ui.kzPanel !== "themes" && hasPendingStatements(state))) { midEmpty("knowledge", "还没有可审的卡片", "先在文献卷建立条目并导入附件，再回到知识卷发起语义提取。"); return; }
+    if (!ui.paperId) { midEmpty("knowledge", "当前课题暂无文献", "进入文献管理，关联资料并导入原文。"); return; }
+    content.classList.add("rich");
     content.innerHTML = knowledgeWorkspaceHtml(state, ui);
+    if (ui.kzReviewId) requestAnimationFrame(() => restoreKnowledgePosition());
+    return;
+  }
+  if (ui.nav === "sample") {
+    $("#mid-title").textContent = "样品详情";
+    note.hidden = true;
+    content.classList.add("rich");
+    content.innerHTML = sampleDetailHtml(state.samples.find((entry) => entry.id === ui.sampleId));
     return;
   }
   if (ui.nav === "protocol") {
-    if (ui.protocolView === "detail" && currentProtocol()) return renderProtocolDetail(content, note);
-    ui.protocolView = "manage"; ui.protocolEdit = false;
-    return renderProtocolManage(content, note);
+    $("#mid-title").textContent = "实验方案";
+    note.hidden = true;
+    if (!currentProtocol()) { midEmpty("protocol", "还没有实验方案", "使用「新建方案」上传原件并生成草稿。"); return; }
+    content.innerHTML = protocolMainHtml();
+    content.classList.add("rich");
+    return;
   }
   if (ui.nav === "record") {
-    if (ui.recordView !== "detail") {
-      if (ui.sampleView === "detail") {
-        if (!currentSample()) { ui.sampleView = "overview"; ui.sampleId = null; return renderRecordOverview(content, note); }
-        $("#mid-title").textContent = "样品详情";
-        note.hidden = true;
-        content.classList.remove("is-empty", "reader");
-        content.classList.add("rich");
-        content.innerHTML = sampleDetailHtml(state, ui);
-        return;
-      }
-      return renderRecordOverview(content, note);
-    }
     const a = currentAsset();
     if (a && a.kind === "image") {
       $("#mid-title").textContent = `原始图片 · ${a.name}`;
@@ -1197,9 +923,8 @@ function renderMiddle() {
       return;
     }
     const e = currentExecution();
-    if (!e) { ui.recordView = "overview"; return renderRecordOverview(content, note); }
-    const p = state.protocols.find((x) => x.id === e.protocolId);
-    const snap = e.preparation?.snapshot ?? p?.revisions.find((r) => r.revision === (e.preparation?.baseRevision ?? e.protocolRevision));
+    if (!e) { note.hidden = true; $("#mid-title").textContent = "执行记录"; midEmpty("record", "还没有执行记录", "在左侧选择执行，或先创建一次执行；手写图片也可在这里查看。"); return; }
+    const snap = executionSnapshot(e);
     if ((e.phase ?? "recording") === "preparing") {
       $("#mid-title").textContent = "准备稿";
       note.hidden = false;
@@ -1207,33 +932,82 @@ function renderMiddle() {
       content.textContent = snap ? fmtSnapshot(snap) : "（方案快照缺失）";
       return;
     }
-    $("#mid-title").textContent = "步骤记录表";
+    $("#mid-title").textContent = "执行记录";
     note.hidden = true;
-    content.innerHTML = `<div class="item">${stepsTableHtml(e, snap)}</div>` + impactHtml([e.id]);
+    const files = state.tables.filter((table) => table.executionId === e.id);
+    const tables = '<section class="show-card execution-tables"><h3>数据表</h3>' +
+      (files.length ? '<ul>' + files.map((table) => '<li><button type="button" class="tbl-open" data-tid="' + esc(table.id) + '">' +
+        esc(table.name) + '</button> <span class="hint">' + table.rows.length + ' 行</span></li>').join("") + '</ul>' : "") +
+      (state.display?.readOnly ? "" : '<button type="button" data-execution-table-upload>导入数据表</button>') + '</section>';
+    const sources = e.proposedRecordForm && !ui.recordDrafts?.[e.id]?.deferReview ? "" : recordSourcesHtml(state, ui, e);
+    content.innerHTML = (sources || recordFormHtml(state, ui, e)) + (!sources && files.length ? tables : "");
     content.classList.add("rich");
+    return;
+  }
+  if (ui.nav === "database") {
+    $("#mid-title").textContent = "数据";
+    note.hidden = true;
+    content.classList.add("rich");
+    renderDatabasePage(content, ui.databasePreferredTable);
+    ui.databasePreferredTable = undefined;
     return;
   }
   if (ui.nav === "analysis") {
     const t = currentTask(state, ui);
-    $("#mid-title").textContent = t ? `上下文地图 · ${t.title}` : "分析任务";
-    if (!t) { note.hidden = true; midEmpty("analysis", "还没有分析任务", "在左侧选择任务，或在上方基于数据表新建分析。"); return; }
-    note.hidden = false;
-    note.textContent = t.snapshot
-      ? `快照已冻结（hash ${t.snapshot.hash.slice(0, 12)}…）；改候选不回改旧快照。`
-      : "未冻结：推荐时按核心＋候选＋目的冻结发送内容。";
-    content.innerHTML = contextMapHtml(state, ui, t);
+    $("#mid-title").textContent = "数据";
+    note.hidden = true;
+    const tasks = state.analysisTasks.filter((task) => !ui.topicId || task.topicId === ui.topicId);
+    const taskPicker = tasks.length > 1 ? '<label class="workbench-task-picker">分析任务 <select id="workbench-task">' +
+      tasks.map((task) => '<option value="' + esc(task.id) + '"' + (task.id === t?.id ? " selected" : "") + '>' +
+        esc(task.title) + '</option>').join("") + '</select></label>' : "";
+    const toolbar = '<header class="workbench-data-header"><h2>' + esc(t?.title ?? "分析") +
+      '</h2></header>' + taskPicker;
+    const create = state.display?.readOnly ? "" :
+      '<div class="analysis-task-actions"><button type="button" data-toggle-create aria-controls="create-area" aria-expanded="' +
+      Boolean(ui.createOpen) + '">＋ 新建分析任务</button></div>';
     content.classList.add("rich");
-    loadAnalysisMap();
+    if (!t) {
+      content.innerHTML = toolbar + '<p class="hint">当前课题暂无分析任务。</p>' + create;
+      return;
+    }
+    const run = visibleKernel(ui, t);
+    const linked = t.core.filter((item) => item.kind === "execution").map((item) => {
+      const execution = state.executions.find((entry) => entry.id === item.id);
+      const fixed = execution?.recordOutputs?.find((entry) => t.core.some((ref) => ref.kind === "table" && ref.id === entry.tableId));
+      const protocol = execution && state.protocols.find((entry) => entry.id === execution.protocolId);
+      return { execution, fixed, title: protocol?.name };
+    });
+    const sources = linked.length ? linked.map(({ execution, fixed, title }) => execution
+      ? '<p><a href="#/record/' + encodeURIComponent(execution.id) + '">' + esc(title || "执行记录") + '</a> · ' +
+        esc(fixed?.description || (execution.origin === "reconstructed" ? "文献重构 · 观察记录" : "已关联执行")) + '</p>' : '').join("") : (t.core ?? []).map((item) => {
+      const ref = item.ref ?? item;
+      return ref.kind === "table" ? '<button type="button" class="tbl-open" data-tid="' + esc(ref.id) + '">' +
+        esc(refLabel(state, ref)) + '</button>' : '<span>' + esc(refLabel(state, ref)) + '</span>';
+    }).join("");
+    const map = '<details class="mini locus-analysis-context" data-analysis-context="' + esc(t.id) +
+      '"' + (ui.openAnalysisMap === t.id || linked.length ? " open" : "") + '><summary>上下文与引用</summary><div data-task-map>' +
+      contextMapHtml(state, ui, t) + (displayMode ? "" : '<button type="button" class="quiet" data-reference-map>查看引用关系</button>') + '</div></details>';
+    content.innerHTML = toolbar + '<section class="analysis-source-list"><h3>本次记录</h3>' + (sources || '<p class="hint">尚未关联数据。</p>') +
+      '</section>' + map + (displayMode ? "" : analysisScriptHtml(ui, t));
+    if (t.snapshot || run) renderDisplayContextMap(content.querySelector("[data-task-map]"), t.id);
     return;
   }
   if (ui.nav === "chat") {
-    if (ui.chatView !== "chat") return renderChatManage(content, note);
     const c = currentChat();
-    if (!c) { ui.chatView = "manage"; return renderChatManage(content, note); }
-    $("#mid-title").textContent = "聊天";
-    note.hidden = false;
-    note.textContent = `范围：${c.subquestionId ? "子问题 ＋ " : ""}${c.scope.length} 对象；发送即冻结快照。讨论不改对象；采纳需确认。`;
-    content.innerHTML = chatHtml(c);
+    $("#mid-title").textContent = "上下文对话";
+    if (!c) { note.hidden = true; midEmpty("chat", "还没有对话", "在左侧选择会话，或围绕课题新建对话；范围与采纳入右栏。"); return; }
+    note.hidden = true;
+    content.innerHTML = conversationHtml(state, c, ui, displayMode);
+    const log = $("#chat-log");
+    if (!displayMode && log && ui.chatStickBottom === c.id) log.scrollTop = log.scrollHeight;
+    content.classList.add("rich");
+    return;
+  }
+  if (ui.nav === "library") {
+    $("#mid-title").textContent = "知识卡";
+    note.hidden = true;
+    const rows = libraryRows(state, ui.topicId);
+    content.innerHTML = libraryHtml(state, ui, rows);
     content.classList.add("rich");
     return;
   }
@@ -1242,28 +1016,58 @@ function renderMiddle() {
   content.textContent = "在左栏选择工作对象。";
 }
 function renderRight() {
-  if (ui.nav === "topic") { $("#right-title").textContent = "下一步与待办"; $("#right-content").innerHTML = nextStepHtml(state, ui) + topicTodosHtml(state, ui); return; }
+  const shell = document.querySelector(".app");
+  shell.classList.toggle("mode-chat-source", ui.nav === "chat" && Boolean(ui.chatCite || ui.chatScopeOpen));
+  if (["literature", "experiments", "database", "sample"].includes(ui.nav)) { $("#right-content").replaceChildren(); return; }
+  if (ui.nav === "library") {
+    $("#right-content").replaceChildren();
+    return;
+  }
+  if (ui.nav === "topic") {
+    $("#right-title").textContent = "下一步";
+    $("#right-content").innerHTML = displayMode ? displayRightExtraHtml()
+      : (state.exercise?.active || state.display?.showcase || state.topics.some((topic) => topic.id === ui.topicId && topic.id === "topic_f6bff443-3f74-4677-810d-0c15c7d06bf0") ? extensionDownloadsHtml() : "") + nextStepHtml(state, ui);
+    return;
+  }
+  if (onManagementList() && !(ui.nav === "papers" && ui.paperManageId)) {
+    $("#right-content").replaceChildren();
+    return;
+  }
   if (ui.nav === "papers") {
-    if (ui.paperView === "read") { $("#right-title").textContent = ""; $("#right-content").innerHTML = ""; return; }
-    $("#right-title").textContent = "条目与附件"; $("#right-content").innerHTML = paperHtml(); return;
+    $("#right-title").textContent = ui.paperManageId ? "管理题录与附件" : "文献附件";
+    $("#right-content").innerHTML = ui.paperManageId ? paperHtml() : paperReaderHtml();
+    return;
   }
   if (ui.nav === "knowledge") {
-    $("#right-title").textContent = "审阅队列";
-    $("#right-content").innerHTML = knowledgeQueueHtml(state, ui);
+    $("#right-content").replaceChildren();
     return;
   }
   if (ui.nav === "protocol") {
-    if (ui.protocolView !== "detail") { $("#right-title").textContent = ""; $("#right-content").innerHTML = ""; return; }
-    $("#right-title").textContent = "方案信息"; $("#right-content").innerHTML = protocolSideHtml(); return;
+    $("#right-title").textContent = "方案信息";
+    const protocol = currentProtocol(), demo = protocol && showcaseProtocol(protocol);
+    const impact = protocol ? impactHtml([protocol.id], { whenEmpty: !demo }) : "";
+    $("#right-content").innerHTML = protocolSideHtml() + (impact || (demo
+      ? protocolShowcaseImpactHtml(demo, viewSnapshot(protocol).revision === demo.revision.revision) : ""));
+    return;
   }
   if (ui.nav === "record") {
-    if (ui.recordView !== "detail") { $("#right-title").textContent = ""; $("#right-content").innerHTML = ""; return; }
-    $("#right-title").textContent = "实验记录"; $("#right-content").innerHTML = recordHtml(); return;
+    const e = currentExecution();
+    $("#right-title").textContent = "本次执行";
+    const summary = e && (e.phase ?? "recording") !== "preparing" && currentAsset()?.kind !== "image";
+    const ready = summary && e.recordForm && !e.recordForm.reviewPending && !ui.recordDrafts?.[e.id]?.schemaEditing && !(e.proposedRecordForm && !ui.recordDrafts?.[e.id]?.deferReview);
+    $("#right-title").textContent = ready ? "核对与确认" : "本次执行";
+    $("#right-content").innerHTML = summary
+      ? (ready ? recordFormHtml(state, ui, e) + recordOutputsHtml(e) : "") + impactHtml([e.id], { whenEmpty: false }) + recordSummaryHtml(e) +
+        stepsLogHtml(e, executionSnapshot(e))
+      : recordHtml();
+    return;
   }
-  if (ui.nav === "analysis") { $("#right-title").textContent = "推荐 · 结果 · 分析初稿"; $("#right-content").innerHTML = analysisRightHtml(state, ui); return; }
+  if (ui.nav === "analysis") { $("#right-title").textContent = "分析操作"; $("#right-content").innerHTML = analysisRightHtml(state, ui); return; }
   if (ui.nav === "chat") {
-    if (ui.chatView !== "chat") { $("#right-title").textContent = ""; $("#right-content").innerHTML = ""; return; }
-    $("#right-title").textContent = "范围 · 来源 · 采纳"; $("#right-content").innerHTML = chatRightHtml(); return;
+    const c = currentChat();
+    $("#right-title").textContent = ui.chatCite ? "引用来源" : "本次上下文";
+    $("#right-content").innerHTML = c && ui.chatCite ? chatSourceHtml(state, c, ui) : chatRightHtml();
+    return;
   }
   $("#right-title").textContent = "结构化结果";
   $("#right-content").innerHTML = `<p class="hint">在左栏选择工作对象。</p>`;
@@ -1274,7 +1078,27 @@ const ROLE_LABEL = { fulltext: "正文", supplement: "补充材料", other: "其
 
 // ── 阶段5 第一段：课题首页 / 文献整理 / 领域知识积累 ─────────────
 
-function currentPaper() { return state.papers.find((p) => p.id === ui.paperId) ?? null; }
+function currentPaper() {
+  const id = ui.paperId ?? (ui.nav === "papers" ? ui.paperManageId : null);
+  return state.papers.find((p) => p.id === id) ?? null;
+}
+function paperReaderHtml() {
+  const p = currentPaper();
+  if (!p) return "";
+  const att = currentAttachment();
+  return `<section class="item paper-reader-info">
+    <strong>${esc(p.title)}</strong>
+    <p class="hint">${esc([p.authors.join("、"), p.year, p.license].filter(Boolean).join(" · "))}</p>
+    ${state.attachments.filter((a) => a.paperId === p.id).map((a) => {
+      const asset = state.assets.find((x) => x.id === a.assetId);
+      return `<button type="button" class="material ${a.id === att?.id ? "active" : ""}" data-attid="${esc(a.id)}">
+        <span class="m-title">${esc(asset?.name)}</span>
+        <span class="m-meta">${esc(ROLE_LABEL[a.role] ?? a.role)}${a.version ? " · " + esc(a.version) : ""}</span>
+      </button>`;
+    }).join("")}
+    <button type="button" class="goto" data-goto="knowledge" data-paper="${esc(p.id)}">打开知识积累 →</button>
+  </section>`;
+}
 function currentAttachment() {
   const p = currentPaper(); if (!p) return null;
   const atts = state.attachments.filter((a) => a.paperId === p.id);
@@ -1287,119 +1111,32 @@ function showLocate(msg, paperId) {
   setError("right", { panel: "right", message: msg, detail: "", retry: paperId ? () => { clearAllErrors(); ui.paperId = paperId; ui.attId = null; renderAll(); } : null });
 }
 
-/** 新建条目表单字段（按需展开，落在文献管理页顶部）。 */
-function paperFormFieldsHtml() {
-  return `
-    <input id="pp-title" placeholder="题名（必填）" />
-    <input id="pp-authors" placeholder="作者（and 或分号分隔）" />
-    <div class="row"><input id="pp-year" placeholder="年份" /><input id="pp-doi" placeholder="DOI（可空）" /></div>
-    <input id="pp-source" placeholder="来源（期刊/预印本/网址）" />
-    <input id="pp-license" placeholder="许可（如 CC BY 4.0；未提供留空，不补造）" />
-    <button class="primary" id="pp-create" type="button">创建条目</button>
-    <p class="hint">条目是题录身份，不是文件；附件在条目详情里导入，收藏不触发 AI 解析。</p>`;
-}
-/** 题录导入表单字段（按需展开，落在文献管理页顶部）。 */
-function bibImportFieldsHtml() {
-  return `
-    <select id="bib-format"><option value="bibtex">BibTeX（.bib）</option><option value="csl-json">CSL-JSON（Zotero 导出）</option></select>
-    <textarea id="bib-text" rows="4" placeholder="粘贴题录内容；同 DOI 已有条目会跳过并给定位"></textarea>
-    <button class="primary" id="bib-import" type="button">导入题录</button>
-    <p class="hint">题录导入（本功能）/ 附件导入（条目详情里上传）/ 实时连接（未实现，不做假入口）。</p>`;
-}
-
-/** 文献管理页列表（搜索/筛选后）。 */
-function paperListHtml() {
-  const scoped = state.papers.filter((p) => !ui.topicId || p.topicIds.includes(ui.topicId) || !p.topicIds.length);
-  if (!scoped.length) return emptyStateHtml("papers", "还没有论文条目", "新建条目或导入题录；条目是题录身份，附件另存、不触发解析。");
-  const q = (ui.paperQuery ?? "").trim().toLowerCase();
-  let ps = scoped;
-  if (q) ps = ps.filter((p) => p.title.toLowerCase().includes(q) || p.authors.join(" ").toLowerCase().includes(q));
-  if (ui.paperFilter === "has") ps = ps.filter((p) => state.attachments.some((a) => a.paperId === p.id));
-  if (ui.paperFilter === "none") ps = ps.filter((p) => !state.attachments.some((a) => a.paperId === p.id));
-  if (!ps.length) {
-    return `<div class="empty-state" data-empty="papers-filter"><span class="es-seal" aria-hidden="true">文</span>
-      <div class="es-eyebrow">无匹配</div><h3>没有匹配的文献</h3><p>清空搜索或调整筛选。</p>
-      <div class="empty-actions"><button class="primary" type="button" data-paper-clear>清除条件</button></div></div>`;
-  }
-  return ps.map((p) => {
-    const nAtt = state.attachments.filter((a) => a.paperId === p.id).length;
-    const nCard = state.cards.filter((c) => c.paperId === p.id).length;
-    const authors = p.authors.join("、");
-    return `<article class="paper-item ${p.id === ui.paperId ? "active" : ""}" data-paperrow="${p.id}">
-      <div class="pi-main">
-        <div class="pi-title">${esc(p.title)}</div>
-        <div class="pi-meta">${p.year ? esc(p.year) + " · " : ""}${esc(authors.length > 40 ? authors.slice(0, 40) + "…" : authors)} · ${nAtt} 附件 · ${nCard} 卡</div>
-      </div>
-      <div class="pi-actions">
-        <button class="mini-act paper-read" type="button" data-paper="${p.id}"${nAtt ? "" : ' disabled title="这个条目还没有附件"'}>阅读</button>
-      </div>
-    </article>`;
-  }).join("");
-}
-
-/** 文献管理页：主体＝可扫描列表；新建/导入按需展开；条目详情在右侧辅助区。 */
-function renderPaperManage(content, note) {
-  note.hidden = true;
-  $("#mid-title").textContent = "文献管理";
-  $("#tools-area").innerHTML = "";
-  content.classList.remove("is-empty");
-  content.classList.add("rich");
-  const paused = ui.paperQuery ? ` · 搜索「${esc(ui.paperQuery)}」` : "";
-  content.innerHTML = `
-    <div class="lit-manage-head">
-      <div class="lm-search"><input id="paper-search" placeholder="搜索题名或作者" value="${esc(ui.paperQuery ?? "")}" aria-label="搜索文献" /></div>
-      <div class="lm-filter">
-        <select id="paper-filter" aria-label="筛选文献">
-          <option value="all"${ui.paperFilter !== "has" && ui.paperFilter !== "none" ? " selected" : ""}>全部</option>
-          <option value="has"${ui.paperFilter === "has" ? " selected" : ""}>有附件</option>
-          <option value="none"${ui.paperFilter === "none" ? " selected" : ""}>无附件</option>
-        </select>
-      </div>
-      <div class="lm-tools">
-        <details class="mini"><summary>新建条目</summary>${paperFormFieldsHtml()}</details>
-        <details class="mini"><summary>导入题录</summary>${bibImportFieldsHtml()}</details>
-      </div>
-    </div>
-    <p class="hint">共 ${state.papers.filter((p) => !ui.topicId || p.topicIds.includes(ui.topicId) || !p.topicIds.length).length} 篇${paused}；点条目在右侧管理题录与附件，「阅读」进入原文。</p>
-    <div id="paper-list" class="paper-list">${paperListHtml()}</div>`;
-}
-
-/** 阅读页工具栏：返回、题名、当前附件，多附件时可切换（阅读行为）。 */
-function paperReadToolbarHtml(p, att) {
-  const atts = state.attachments.filter((a) => a.paperId === p.id);
-  const opts = atts.map((a) => {
-    const asset = state.assets.find((x) => x.id === a.assetId);
-    return `<option value="${a.id}"${a.id === att?.id ? " selected" : ""}>${ROLE_LABEL[a.role]}：${esc(asset?.name ?? a.assetId)}${a.version ? " · " + esc(a.version) : ""}</option>`;
-  }).join("");
-  const asset = att && state.assets.find((x) => x.id === att.assetId);
-  return `<div class="read-bar">
-    <button class="back-btn" type="button" data-paper-back>← 返回文献管理</button>
-    <div class="read-head">
-      <div class="read-title" title="${esc(p.title)}">${esc(p.title)}</div>
-      <div class="read-sub">${att ? `${ROLE_LABEL[att.role]} · ${esc(asset?.name ?? "")}${att.version ? " · " + esc(att.version) : ""}` : "无附件"}</div>
-    </div>
-    ${atts.length > 1 ? `<label class="read-more"><span class="hint">切换附件</span><select id="read-att">${opts}</select></label>` : ""}
-  </div>`;
-}
-
-/** 阅读页：以原文为中心，无导入/列表/附件管理/大块元数据。 */
-function renderPaperRead(content, note) {
-  const p = currentPaper();
-  const att = currentAttachment();
-  note.hidden = true;
-  $("#mid-title").textContent = "文献阅读";
-  $("#tools-area").innerHTML = paperReadToolbarHtml(p, att);
-  content.classList.remove("rich", "is-empty");
-  if (!att) {
-    content.classList.add("is-empty");
-    content.innerHTML = `<div class="empty-state" data-empty="papers-read"><span class="es-seal" aria-hidden="true">文</span>
-      <div class="es-eyebrow">正文尚无</div><h3>这个条目还没有附件</h3><p>回到文献管理，在条目详情里导入正文。</p>
-      <div class="empty-actions"><button class="primary" type="button" data-paper-back>返回文献管理</button></div></div>`;
-    return;
-  }
-  const asset = state.assets.find((a) => a.id === att.assetId);
-  content.classList.add("reader");
-  content.innerHTML = esc(asset?.text ?? "");
+function renderPaperForm(box) {
+  box.innerHTML = `
+    <details class="mini" ${state.papers.length ? "" : "open"}>
+      <summary>新建论文条目（题名必填）</summary>
+      <input id="pp-title" placeholder="题名（必填）" />
+      <input id="pp-authors" placeholder="作者（and 或分号分隔）" />
+      <div class="row"><input id="pp-year" placeholder="年份" /><input id="pp-doi" placeholder="DOI（可空）" /></div>
+      <input id="pp-source" placeholder="来源（期刊/预印本/网址）" />
+      <input id="pp-license" placeholder="许可（如 CC BY 4.0；未提供留空，不补造）" />
+      <button class="primary" id="pp-create">创建条目</button>
+      <p class="hint">条目是题录身份，不是文件；附件在右栏导入，收藏不触发 AI 解析。</p>
+    </details>`;
+  $("#pp-create").addEventListener("click", (ev) => runBusy(ev.target, "创建论文条目", async () => {
+    try {
+      const r = await api.createPaper({
+        title: $("#pp-title").value, authors: $("#pp-authors").value, year: $("#pp-year").value,
+        doi: $("#pp-doi").value, source: $("#pp-source").value, license: $("#pp-license").value,
+        topicIds: ui.topicId ? [ui.topicId] : [],
+      });
+      ui.paperManageId = r.paperId; ui.createOpen = false; ui.attId = null; setDirty(false);
+      await refresh(); setStatus("论文条目已创建");
+    } catch (e) {
+      if (e.status === 409 && e.details?.existingPaperId) { showLocate(e.message, e.details.existingPaperId); return; }
+      throw e;
+    }
+  }));
 }
 
 /** 右栏：条目元信息（修订留历史）＋附件管理＋课题关联＋去知识提取。 */
@@ -1426,26 +1163,25 @@ function paperHtml() {
       </div>
       <div class="pane-title">课题关联（可多课题引用）</div>
       ${state.topics.length ? state.topics.map((t) => `<label class="cmppick"><input type="checkbox" class="paper-topic" value="${t.id}" ${p.topicIds.includes(t.id) ? "checked" : ""}/> ${esc(t.name)}</label>`).join("") : `<p class="hint">暂无课题；先在「课题展示」创建。</p>`}
-      <div class="row"><button class="primary goto" data-goto="knowledge" data-paper="${p.id}">去知识提取（选目的后发起）</button></div>
+      <div class="row"><button class="primary goto" data-goto="knowledge" data-paper="${p.id}">去知识提取</button></div>
     </div>
     <div class="item">
       <div class="meta">附件（${atts.length}）· 导入只归档，不触发解析</div>
       ${atts.map((a) => {
         const asset = state.assets.find((x) => x.id === a.assetId);
-        const orig = asset?.originalId ? `<a class="mini-act" href="/api/originals/${encodeURIComponent(asset.originalId)}" download title="下载原始文件">原件</a>` : "";
         return `<div class="material ${a.id === (currentAttachment()?.id ?? "") ? "active" : ""}" data-attid="${a.id}">
-          <div class="m-title">${esc(asset?.name ?? a.assetId)}${asset?.originalId ? ` <span class="hint">· ${esc(asset.mediaType ?? "")}</span>` : ""}</div>
-          <div class="m-meta">${ROLE_LABEL[a.role]}${a.version ? " · " + esc(a.version) : ""} · ${asset?.bytes ?? 0}B ${orig}</div>
+          <div class="m-title">${esc(asset?.name ?? a.assetId)}</div>
+          <div class="m-meta">${ROLE_LABEL[a.role]}${a.version ? " · " + esc(a.version) : ""} · ${asset?.bytes ?? 0}B ${originalLink(asset)}</div>${scanControl(asset)}
         </div>`;
       }).join("") || `<p class="hint">暂无附件。</p>`}
-      <details class="mini">
-        <summary>导入附件（Markdown/纯文本/PDF/DOCX）</summary>
-        <input id="att-file" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
-        <textarea id="att-text" rows="3" placeholder="或粘贴文本…（PDF/DOCX 请用文件上传）"></textarea>
+      <details class="mini" ${atts.length ? "" : "open"}>
+        <summary>导入附件</summary>
+        ${filePicker("att-file", "document")}
+        <textarea id="att-text" rows="3" placeholder="或粘贴文本…"></textarea>
         <div class="row"><select id="att-role"><option value="fulltext">正文</option><option value="supplement">补充材料</option><option value="other">其他</option></select>
           <input id="att-version" placeholder="版本（可空，如 v2）" /></div>
-        <button class="primary" id="att-add">导入附件</button>
-        <p class="hint">PDF/DOCX 按二进制原件外置归档并解析成 draft 卡（可回取原件）；Markdown/纯文本照旧。同内容会给出已有原件定位。</p>
+        <button class="primary" id="att-add">导入附件</button><p class="action-feedback" role="status"></p>
+        <p class="hint">同 DOI 的不同附件/版本不互拒；真重复（同内容）会给出已有原件定位。</p>
       </details>
     </div>`;
 }
@@ -1454,7 +1190,24 @@ function paperHtml() {
 /** 左栏文献工具：命名映射 + 条件比较（仅文献导航显示）。 */
 function renderLitTools(box) {
   if (ui.nav === "record") { renderRecordTools(box); return; }
-  if (ui.nav === "papers") { box.innerHTML = ""; return; } // 题录导入移入文献管理页
+  if (ui.nav === "papers") {
+    box.innerHTML = `
+      <details class="mini">
+        <summary>题录导入（Zotero 导出）</summary>
+        <select id="bib-format"><option value="bibtex">BibTeX（.bib）</option><option value="csl-json">CSL-JSON（Zotero 导出）</option></select>
+        <textarea id="bib-text" rows="4" placeholder="粘贴题录内容；同 DOI 已有条目会跳过并给定位"></textarea>
+        <button class="primary" id="bib-import">导入题录</button>
+        <p class="hint">Zotero 三模式如实区分：题录导入（本功能）/ 附件导入（右栏上传）/ 实时连接（未验证、未实现，不做假入口）。</p>
+      </details>`;
+    $("#bib-import").addEventListener("click", (ev) => runBusy(ev.target, "导入题录", async () => {
+      const r = await api.importBibliography($("#bib-format").value, $("#bib-text").value);
+      $("#bib-text").value = "";
+      if (r.created?.length) ui.paperId = r.created[0];
+      await refresh();
+      setStatus(`题录导入：新建 ${r.created?.length ?? 0} 条${r.skipped?.length ? `，跳过同 DOI ${r.skipped.length} 条（已有条目可定位）` : ""}`);
+    }));
+    return;
+  }
   if (ui.nav !== "knowledge") { box.innerHTML = ""; return; }
   const maps = state.mappings.filter((m) => !ui.topicId || !m.topicId || m.topicId === ui.topicId);
   const cmps = state.comparisons.filter((c) => !ui.topicId || c.topicId === ui.topicId);
@@ -1498,46 +1251,64 @@ function tableGridHtml(t, big) {
   const rows = t.rows.map((r, ri) => {
     const isMarker = markers.has(ri);
     if (isEmptyRow(r) && foldEmpty) { folded.push(ri + 1); return ""; }
-    return `<tr${isMarker ? ` class="marker" title="标记行：疑似标题/备注/占位或分块标记，保留原样待人工核对（不删行）"` : ""}>${t.columns.map((_, ci) => `<td class="cell" data-row="${ri}" data-col="${ci}">${esc(r[ci] ?? "")}</td>`).join("")}</tr>`;
+    return `<tr data-table-row="${ri}"${isMarker ? ` class="marker" title="标记行：疑似标题/备注/占位或分块标记，保留原样待人工核对（不删行）"` : ""}>${t.columns.map((_, ci) => `<td${displayMode ? "" : ` class="cell" data-row="${ri}" data-col="${ci}"`}>${esc(r[ci] ?? "")}</td>`).join("")}</tr>`;
   }).join("");
   const note = folded.length
     ? `<p class="hint">已折叠 ${folded.length} 个全空行（仅展示层；原件字节未改，零值与标记行不折叠）：第 ${folded.slice(0, 12).join("、")}${folded.length > 12 ? "…" : ""} 行</p>`
     : "";
-  return { html: `<div class="tablewrap${big ? " big" : ""}"><table class="grid"><thead><tr>${t.columns.map((n) => `<th>${esc(n)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>${note}`, folded: folded.length };
+  return { html: `<div class="tablewrap${big ? " big" : ""}"><table class="grid"><thead><tr>${t.columns.map((n) => `<th${COLUMN_NAMES_ZH[n] ? ' title="' + esc(n) + '"' : ""}>${esc(COLUMN_NAMES_ZH[n] ?? n)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>${note}`, folded: folded.length };
 }
-function openTableMax(tid) {
-  const t = state.tables.find((x) => x.id === tid); if (!t) return;
+let tableMaxOpener = null;
+function closeTableMax() {
   document.querySelector("#table-max")?.remove();
+  ui.cell = null;
+  tableMaxOpener?.focus({ preventScroll: true });
+  tableMaxOpener = null;
+}
+function openTableMax(tid, rowIndex) {
+  const t = state.tables.find((x) => x.id === tid); if (!t) return;
+  const old = document.querySelector("#table-max");
+  if (old) old.remove();
+  else tableMaxOpener = document.activeElement;
   const asset = state.assets.find((a) => a.id === t.assetId);
   const markers = new Set(t.markerRows ?? []);
-  const cell = ui.cell && ui.cell.tableId === t.id ? ui.cell : null;
+  const cell = !displayMode && ui.cell?.tableId === t.id ? ui.cell : null;
   const wrap = document.createElement("div");
   wrap.id = "table-max"; wrap.className = "item"; wrap.dataset.id = t.id;
+  wrap.setAttribute("role", "dialog");
+  wrap.setAttribute("aria-modal", "true");
+  wrap.setAttribute("aria-labelledby", "tblmax-title");
   wrap.innerHTML = `
-    <div class="tblmax-head"><strong>${esc(t.name)}</strong>${t.origin === "reconstructed" ? ` <span class="badge warn">文献重构</span>` : ""} <span class="hint">${t.rows.length} 行（含 ${markers.size} 个标记行：疑似标题/备注/占位，保留待核对）× ${t.columns.length} 列 · 原件 ${asset?.bytes ?? 0}B${asset?.originalId ? ` · ${esc(asset.mediaType ?? "")}` : ""}${t.origin === "reconstructed" ? " · 历史文献重构数据，非本地实测" : ""}</span>
+    <div class="tblmax-head"><strong id="tblmax-title">${esc(t.name)}</strong>${t.origin === "reconstructed" ? ` <span class="badge warn">文献重构</span>` : ""} <span class="hint">${t.rows.length} 行（含 ${markers.size} 个标记行：疑似标题/备注/占位，保留待核对）× ${t.columns.length} 列 · 原件 ${asset?.bytes ?? 0}B${t.origin === "reconstructed" ? " · 历史文献重构数据，非本地实测" : ""}</span>
       <button id="tblmax-fold">${foldEmpty ? "展开全空行" : "折叠全空行"}</button>
-      ${asset?.originalId
-        ? `<a class="mini-act" href="/api/originals/${encodeURIComponent(asset.originalId)}" download title="下载原始文件">下载原件</a>`
-        : `<button id="tblmax-csv">查看原始 CSV</button>`}
+      ${asset?.originalId ? originalLink(asset) : '<button id="tblmax-csv">查看原始文本</button>'}
       <button id="tblmax-close">关闭</button></div>
     <div class="tblmax-body">
       ${tableGridHtml(t, true).html}
       <div id="tblmax-raw" hidden><pre>${esc(asset?.text ?? "")}</pre></div>
-      ${cell ? `<div class="row celledit"><label>单元格 行${cell.row}·列${cell.col}</label>
+      ${!displayMode ? `${cell ? `<div class="row celledit"><label>单元格 行${cell.row}·列${cell.col}</label>
         <input data-field="cellValue" value="${esc(t.rows[cell.row]?.[cell.col] ?? "")}" />
         <input data-field="cellReason" placeholder="更正原因（必填）" />
         <button class="save-cell">保存单元格</button><button class="cancel-cell">取消</button></div>` : `<p class="hint">点单元格可更正；改值需原因。</p>`}
       <details class="mini"><summary>列设置（单位 / 核对）</summary>
-        <div class="tablewrap"><table class="grid"><thead><tr>${t.columns.map((name, i) => `<th><div>${esc(name)}</div>
+        <div class="tablewrap"><table class="grid"><thead><tr>${t.columns.map((name, i) => `<th><div title="${esc(name)}">${esc(COLUMN_NAMES_ZH[name] ?? name)}</div>
           <input data-col="${i}" data-k="unit" value="${esc(t.columnMeta[i].unit)}" placeholder="单位" />
           <select data-col="${i}" data-k="decision">${[["unreviewed", "待审"], ["confirm", "已确认"], ["need_info", "待补"]].map(([v, l]) => `<option value="${v}" ${v === t.columnMeta[i].decision ? "selected" : ""}>${l}</option>`).join("")}</select></th>`).join("")}</tr></thead></table></div>
       </details>
       <div class="row"><label>备注</label><input data-field="note" value="${esc(t.note)}" />
         <label>原因</label><input data-field="reason" placeholder="改单元格数值时必填" />
-        <button class="save-cols">保存列设置</button><button class="history-btn">历史(${t.history.length})</button></div>
+        <button class="save-cols">保存列设置</button><button class="history-btn">历史(${t.history.length})</button></div>` : ""}
     </div>`;
   document.body.appendChild(wrap);
-  wrap.querySelector("#tblmax-close").onclick = () => { ui.cell = null; wrap.remove(); };
+  const close = wrap.querySelector("#tblmax-close");
+  close.addEventListener("click", closeTableMax);
+  if (Number.isInteger(rowIndex)) {
+    const row = wrap.querySelector('[data-table-row="' + rowIndex + '"]');
+    row?.classList.add("kernel-source-row");
+    row?.scrollIntoView({ block: "center" });
+  }
+  if (!cell) close.focus({ preventScroll: true });
+  else wrap.querySelector("[data-field=cellValue]")?.focus({ preventScroll: true });
   wrap.querySelector("#tblmax-fold").onclick = () => { foldEmpty = !foldEmpty; saveUi(); openTableMax(tid); };
   wrap.querySelector("#tblmax-csv")?.addEventListener("click", () => { const r = wrap.querySelector("#tblmax-raw"); r.hidden = !r.hidden; });
   wrap.querySelector(".tblmax-body").addEventListener("click", (ev) => {
@@ -1552,8 +1323,15 @@ function openTableMax(tid) {
 
 function currentProtocol() { return state.protocols.find((p) => p.id === ui.protocolId) ?? null; }
 function currentExecution() { return state.executions.find((e) => e.id === ui.executionId) ?? null; }
-function currentSample() { return state.samples.find((s) => s.id === ui.sampleId) ?? null; }
-function viewSnapshot(p) { return p.revisions.find((r) => r.revision === (ui.viewRev ?? p.revision)) ?? p.revisions[p.revisions.length - 1]; }
+function showcaseProtocol(p) {
+  const info = state.display?.showcase?.protocol;
+  return info?.id === p.id ? info : null;
+}
+function viewSnapshot(p) {
+  const demo = showcaseProtocol(p);
+  if (demo?.revision && ui.viewRev === demo.revision.revision) return demo.revision;
+  return p.revisions.find((r) => r.revision === (ui.viewRev ?? p.revision)) ?? p.revisions.at(-1);
+}
 /** 方案本体在、但所固定的那一版不存在 → 缺失版本（与后端缺口节点一致，不画看似正常的历史版本）。 */
 function verMissing(p, rev) { return !!p && !p.revisions.some((r) => r.revision === rev); }
 
@@ -1591,10 +1369,10 @@ function parseStepsText(text) {
   });
 }
 
-async function pollJob(jobId, label) {
+async function pollJob(jobId, label, showStatus = () => true) {
   for (let i = 0; i < 1200; i++) {
     const job = await api.getJob(jobId);
-    setStatus(`${label}：${job.message}`);
+    if (showStatus()) setStatus(`${label}：${job.message}`);
     if (job.status === "done") return job.result ?? {};
     if (job.status === "error") throw new Error(job.error || `${label}失败`);
     await new Promise((res) => setTimeout(res, 700));
@@ -1611,132 +1389,81 @@ async function refreshAfterJob() {
   await refresh();
 }
 
-/** 方案新建/导入字段（按需展开，落在方案管理页顶部）。事件走文档级委托。 */
-function protocolImportHtml() {
-  const protos = state.assets.filter((a) => a.kind === "protocol" && (!ui.topicId || a.topicId === ui.topicId || !a.topicId));
-  const paperAtts = state.assets.filter((a) => a.kind === "literature" && state.attachments.some((x) => x.assetId === a.id));
-  return `
-    <details class="mini" open><summary>① 上传原件并解析</summary>
-      <input id="proto-up-name" placeholder="文件名（如 protocol.md）" />
-      <input id="proto-up-file" type="file" accept=".md,.markdown,.txt,.text,text/markdown,text/plain,.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
-      <textarea id="proto-up-text" rows="3" placeholder="或粘贴方案文本（Markdown/纯文本）…"></textarea>
-      <button class="primary" id="proto-upload" type="button">上传并解析为方案草稿</button>
-      <p class="hint">原件按方案类归档；PDF/DOCX 按二进制原件外置归档并提取正文（可回取原件）；草稿标「模型草稿」，须人工编辑确认。AI 未配置时只归档，可稍后解析。</p>
-      ${protos.length ? `<div class="hint">已归档方案原件（${protos.length}）：</div>${protos.map((a) => `<div class="row protoasset" data-aid="${a.id}"><span class="hint">${esc(a.name)} · ${a.bytes}B</span>${a.originalId ? `<a class="mini-act" href="/api/originals/${encodeURIComponent(a.originalId)}" download title="下载原始文件">原件</a>` : ""}<button class="protoasset-parse" type="button">解析为草稿</button></div>`).join("")}` : ""}
-    </details>
-    <details class="mini"><summary>② 从论文重构（非作者原始）</summary>
-      ${paperAtts.length ? `<select id="parse-asset">${paperAtts.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>
-      <button id="proto-parse" type="button">重构为方案草稿</button>
-      <p class="hint">重构来源仅限论文附件；草稿标「重构」并固定来源原件，不是作者原始方案。</p>` : `<p class="hint">先在「文献」为论文条目导入正文/方法附件。</p>`}
-    </details>
-    <details class="mini"><summary>③ 手动新建</summary>
-      <input id="proto-name" placeholder="方案名称" />
-      <select id="proto-src"><option value="user">用户编写</option><option value="reconstructed">公开材料重构（须标来源）</option></select>
-      <input id="proto-purpose" placeholder="目的" />
-      <textarea id="proto-steps" rows="4" placeholder="每行一步：操作 | 时长分钟 | 支路名 | est&#10;例：配缓冲液 | 10 | |&#10;孵育 | 30 | | est&#10;对照 | 60 | 对照支路 |"></textarea>
-      <input id="proto-criteria" placeholder="完成判据" />
-      <input id="proto-frag" placeholder="来源片段（重构时必填，逗号分隔）" />
-      <button class="primary" id="proto-create" type="button">创建方案</button>
-    </details>`;
-}
-
-/** 方案管理页列表。 */
-function protocolListHtml() {
-  const scoped = state.protocols.filter((p) => !ui.topicId || p.topicId === ui.topicId);
-  if (!scoped.length) return emptyStateHtml("protocol", "还没有实验方案", "新建方案、上传原件解析，或从论文方法重构。");
-  const q = (ui.protoQuery ?? "").trim().toLowerCase();
-  let ps = scoped;
-  if (q) ps = ps.filter((p) => p.name.toLowerCase().includes(q) || (p.revisions[p.revisions.length - 1]?.purpose ?? "").toLowerCase().includes(q));
-  if (!ps.length) {
-    return `<div class="empty-state" data-empty="protocol-filter"><span class="es-seal" aria-hidden="true">案</span>
-      <div class="es-eyebrow">无匹配</div><h3>没有匹配的方案</h3><p>清空搜索。</p>
-      <div class="empty-actions"><button class="primary" type="button" data-proto-clear>清除条件</button></div></div>`;
+function renderProtocolImport(box) {
+  const assets = state.assets.filter((a) => a.kind === "protocol" && (!ui.topicId || a.topicId === ui.topicId || !a.topicId));
+  const status = (asset) => asset.parseStatus === "partial" ? "只读到部分文字" :
+    asset.parseStatus === "needs_ocr" ? "需要 OCR" : asset.text?.trim() ? "文字已提取" : parseStatusText({ status: asset.parseStatus });
+  const feedback = (selector, message, action = "") => {
+    const el = selector.split(", ").map((query) => box.querySelector(query)).find(Boolean);
+    if (!el) return;
+    el.textContent = message;
+    if (action) el.insertAdjacentHTML("beforeend", action);
+  };
+  const settingsLink = ' <button type="button" class="quiet" data-open-model-settings>配置模型</button>';
+  const draftLink = (id) => ' <button type="button" class="quiet" data-open-protocol-draft="' + esc(id) + '">打开草稿</button>';
+  box.innerHTML = `
+    <section class="show-card experiment-upload">
+      <h3>上传实验方案</h3>
+      ${filePicker("proto-up-file", "document")}
+      <button class="primary" id="proto-upload">上传并解析</button><p class="action-feedback" id="protocol-upload-feedback" role="status"></p>
+      ${assets.length ? `<h4>已上传原件</h4><ul class="protocol-sources">${assets.map((a) => {
+        const draft = [...state.protocols].reverse().find((p) => p.sourceAssetId === a.id);
+        return `<li class="protoasset" data-aid="${esc(a.id)}"><div class="row"><span>${esc(a.name)}</span><small>${draft ? "已有方案" : esc(status(a))}</small>
+          ${draft ? draftLink(draft.id) : a.text?.trim() ? '<button type="button" class="quiet protoasset-parse">生成草稿</button>' : ""}<span class="action-feedback" role="status"></span>
+          ${originalLink(a)}</div>${!draft ? scanControl(a) : ""}</li>`;
+      }).join("")}</ul>` : ""}
+    </section>`;
+  const route = routeScrollKey();
+  const topicId = ui.topicId;
+  async function createDraft(assetId, selector) {
+    try {
+      const job = await api.parseProtocol(assetId, topicId);
+      const result = await pollJob(job.jobId, "方案解析");
+      if (route !== routeScrollKey()) return;
+      await refresh();
+      feedback(selector, "方案草稿已生成。", draftLink(result.protocolId));
+      setStatus("方案草稿已生成");
+    } catch (error) {
+      if (route !== routeScrollKey()) return;
+      await refresh();
+      const blocked = /AI 未配置/.test(error.message);
+      feedback(selector, blocked ? "原件已归档，配置模型后可生成草稿。" : "原件已归档。生成草稿失败：" + humanError(error).message,
+        blocked ? settingsLink : "");
+      setStatus(blocked ? "等待配置模型" : "生成草稿失败");
+    }
   }
-  return ps.map((p) => {
-    const latest = p.revisions[p.revisions.length - 1];
-    const steps = latest?.steps.length ?? 0;
-    return `<article class="paper-item ${p.id === ui.protocolId ? "active" : ""}" data-protorow="${p.id}">
-      <div class="pi-main">
-        <div class="pi-title">${esc(p.name)}</div>
-        <div class="pi-meta">${fmtEnum(p.sourceKind)} · ${fmtVersion(p.revision)} · ${steps} 步${latest?.purpose ? ` · ${esc(latest.purpose.slice(0, 40))}` : ""}</div>
-      </div>
-      <div class="pi-actions"><button class="mini-act proto-read" type="button" data-proto="${p.id}">打开</button></div>
-    </article>`;
-  }).join("");
-}
-
-/** 方案管理页：主体＝方案列表；新建/导入按需展开。 */
-function renderProtocolManage(content, note) {
-  note.hidden = true;
-  $("#mid-title").textContent = "实验方案";
-  $("#tools-area").innerHTML = "";
-  content.classList.remove("is-empty", "reader");
-  content.classList.add("rich");
-  const scoped = state.protocols.filter((p) => !ui.topicId || p.topicId === ui.topicId);
-  content.innerHTML = `
-    <div class="proto-manage-head">
-      <input id="proto-search" placeholder="搜索方案名称或目的" value="${esc(ui.protoQuery ?? "")}" aria-label="搜索方案" />
-      <details class="mini lm-tools-details"><summary>＋新建 / 导入方案</summary>${protocolImportHtml()}</details>
-    </div>
-    <p class="hint">共 ${scoped.length} 份${ui.protoQuery ? ` · 搜索「${esc(ui.protoQuery)}」` : ""}；点方案进入实验图。</p>
-    <div id="proto-list" class="paper-list">${protocolListHtml()}</div>`;
-}
-
-/** 步骤只读详情（非编辑态：点节点看详情）。 */
-function stepDetailHtml(p, snap) {
-  const s = snap.steps.find((x) => x.id === ui.stepSel);
-  if (!s) return `<div class="stepeditor readonly"><p class="hint">点击图中节点查看步骤详情；要修改就点「编辑当前方案」。</p></div>`;
-  const src = durationSourceOf(s);
-  const srcLabel = { fixed: "规定", estimated: "估计", computed: "由量·速率计算", unknown: "未知" }[src];
-  const durText = src === "unknown" ? "时长未知（不按 0）" : `${s.durationMin}min${src === "estimated" ? "（估计）" : src === "computed" ? "（由量·速率计算）" : ""}`;
-  const params = Object.entries(s.params ?? {});
-  return `<div class="stepeditor readonly">
-    <div class="meta">步骤详情 · ${esc(s.op)}</div>
-    <div class="hint">时长来源：${srcLabel} · ${durText}</div>
-    ${s.slackMin ? `<div class="hint">等待余量：${s.slackMin}min</div>` : ""}
-    ${s.branch ? `<div class="hint">支路：${esc(s.branch)}</div>` : ""}
-    ${s.observeEnd ? `<div class="hint">观察终点：${esc(s.observeEnd)}</div>` : ""}
-    ${params.length ? `<div class="hint">参数：${params.map(([k, v]) => esc(`${k}=${v}`)).join("、")}</div>` : ""}
-    ${s.note ? `<div class="hint">备注：${esc(s.note)}</div>` : ""}
-  </div>`;
-}
-
-/** 方案详情页：页头（返回/名称/版本/编辑）+ 实验图主体 + 步骤详情/编辑；属性与来源在右栏。 */
-function renderProtocolDetail(content, note) {
-  const p = currentProtocol();
-  const snap = viewSnapshot(p);
-  const viewingOld = snap.revision !== p.revision;
-  note.hidden = true;
-  $("#mid-title").textContent = "方案详情";
-  $("#tools-area").innerHTML = "";
-  content.classList.remove("is-empty", "reader");
-  content.classList.add("rich");
-  content.innerHTML = `
-    <div class="item proto-detail" data-id="${p.id}">
-      <div class="detail-bar">
-        <button class="back-btn" type="button" data-proto-back>← 返回方案</button>
-        <div class="detail-head">
-          <div class="detail-title">${esc(p.name)}</div>
-          <div class="detail-sub">${fmtEnum(p.sourceKind)} · 当前 ${fmtVersion(p.revision)}${viewingOld ? ` · 查看旧版 ${fmtVersion(snap.revision)}（只读）` : ""}</div>
-        </div>
-        <div class="detail-actions">
-          <select id="proto-rev" aria-label="查看版本">${p.revisions.map((r) => `<option value="${r.revision}" ${r.revision === snap.revision ? "selected" : ""}>${fmtVersion(r.revision)} · ${esc(r.reason)}</option>`).join("")}</select>
-          ${!viewingOld && !ui.protocolEdit ? `<button class="primary" type="button" data-proto-edit>编辑当前方案</button>` : ""}
-          ${ui.protocolEdit ? `<button class="primary" type="button" id="proto-edit-done">完成编辑</button>` : ""}
-          <details class="mini more"><summary>更多</summary>
-            <button id="proto-export" type="button">导出 JSON</button>
-            <button id="diagram-html" type="button">导出图 HTML</button>
-            <button id="diagram-png" type="button">导出图 PNG</button>
-            <button class="history-btn" type="button">快照历史(${p.revisions.length})</button>
-          </details>
-        </div>
-      </div>
-      ${viewingOld ? `<p class="hint warn">正在查看旧快照 ${fmtVersion(snap.revision)}（只读）；编辑将基于最新 ${fmtVersion(p.revision)} 追加。</p>` : ""}
-      ${ui.protocolEdit ? `<p class="hint">编辑态：点图中节点改步骤，或点下方「添加步骤」；保存追加新快照，旧版本不动。</p>` : ""}
-      ${diagramHtml(p, snap)}
-      ${!viewingOld && ui.protocolEdit ? stepEditorHtml(p, snap) : stepDetailHtml(p, snap)}
-    </div>
-    ${impactHtml([p.id])}`;
+  $("#proto-upload").addEventListener("click", (event) => runJob(event.currentTarget, "上传并解析方案", async () => {
+    if (!topicId) throw new Error("请先选择课题。");
+    const input = $("#proto-up-file");
+    const file = input.files?.[0];
+    if (!file) { input.focus(); throw new Error("请选择方案文件。"); }
+    let assetId;
+    let parsed;
+    try {
+      const uploaded = isBinaryDoc(file.name)
+        ? await api.importFile(file.name, await readBase64(file), topicId, { kind: "protocol" })
+        : await api.uploadProtocolSource(file.name, await readTextFile(file), topicId);
+      assetId = uploaded.assetId;
+      parsed = uploaded.parse;
+    } catch (error) {
+      if (error.status !== 409 || !error.details?.existingAssetId) throw error;
+      assetId = error.details.existingAssetId;
+    }
+    if (route !== routeScrollKey()) return;
+    clearFile(input);
+    if (parsed && parsed.status !== "ok") {
+      await refresh();
+      const source = state.assets.find((item) => item.id === assetId);
+      feedback("#protocol-upload-feedback", "原件已归档。" + status(source ?? {}) + "。可在下方原件行继续。");
+      setStatus("原件已归档");
+      return;
+    }
+    await createDraft(assetId, "#protocol-upload-feedback");
+  }));
+  $$(".protoasset-parse").forEach((button) => button.addEventListener("click", () => runJob(button, "方案解析", () => {
+    const row = button.closest(".protoasset");
+    return createDraft(row.dataset.aid, `.protoasset[data-aid="${CSS.escape(row.dataset.aid)}"] .action-feedback, #protocol-upload-feedback`);
+  })));
 }
 
 function renderRecordImport(box) {
@@ -1751,27 +1478,62 @@ function renderRecordImport(box) {
       <p class="hint">创建后进入准备稿：可登记本次差异，确认快照后才开始补记录；实际开始另行记录。之后方案修订不影响本执行。</p>` : `<p class="hint">先在「方案与图」创建方案。</p>`}
     </details>
     <details class="mini">
-      <summary>上传数据表（XLSX/CSV/TSV 真实文件）</summary>
-      <input id="data-file" type="file" accept=".xlsx,.csv,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/tab-separated-values" />
-      <button class="primary" id="data-upload">上传并解析入库</button>
-      <p class="hint">原件按原始字节外置归档（state 不含二进制），解析成数据表；XLSX 默认取首个可见非空工作表。解析状态如实上报（需 OCR/失败不谎报成功）。</p>
+      <summary>导入数据表</summary>
+      ${filePicker("data-file", "table")}
+      <label id="data-sheet-row" hidden>工作表 <select id="data-sheet"></select></label>
+      <label for="data-execution">关联执行</label><select id="data-execution"><option value="">仅归档到课题</option>
+      ${state.executions.filter((e) => e.topicId === ui.topicId && (e.phase ?? "recording") !== "preparing").map((e) =>
+        `<option value="${esc(e.id)}" ${e.id === ui.executionId ? "selected" : ""}>${esc(state.protocols.find((p) => p.id === e.protocolId)?.name ?? "实验执行")} · ${esc(fmtTime(e.createdAt))}</option>`).join("")}</select>
+      <button class="primary" id="data-upload">导入数据表</button><p class="action-feedback" role="status"></p>
+      <p class="hint">选好工作表后可预览数据或下载原件。</p>
     </details>`;
   const upBtn = $("#data-upload");
+  $("#data-file")?.addEventListener("change", async (event) => {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    const sheetRow = $("#data-sheet-row");
+    const sheet = $("#data-sheet");
+    const feedback = upBtn.parentElement.querySelector(".action-feedback");
+    sheetRow.hidden = true; sheet.replaceChildren(); upBtn.disabled = false; feedback.textContent = "";
+    if (!file || !/\.xlsx$/i.test(file.name)) return;
+    upBtn.disabled = true; feedback.textContent = "读取工作表…";
+    try {
+      const list = await api.importFile(file.name, await readBase64(file), ui.topicId, { kind: "measurement", preview: true });
+      if (input.files[0] !== file) return;
+      for (const item of list.sheets ?? []) if (item.state === "visible") sheet.add(new Option(item.name, item.name));
+      if (list.defaultSheet) sheet.value = list.defaultSheet;
+      sheetRow.hidden = !sheet.options.length;
+      feedback.textContent = "";
+    } catch (error) {
+      if (input.files[0] === file) feedback.textContent = humanError(error).message;
+    } finally { if (input.files[0] === file) upBtn.disabled = false; }
+  });
   if (upBtn) upBtn.addEventListener("click", (ev) => runBusy(ev.target, "上传数据表", async () => {
     const file = $("#data-file").files?.[0];
     if (!file) throw new Error("请先选择文件（XLSX/CSV/TSV）。");
-    const r = await api.importFile(file.name, await readFileBase64(file), ui.topicId || undefined, { kind: "measurement" });
-    if ($("#data-file")) $("#data-file").value = "";
+    const executionId = $("#data-execution").value || undefined;
+    const r = await api.importFile(file.name, await readFileBase64(file), ui.topicId || undefined, { kind: "measurement", sheet: $("#data-sheet").value, executionId });
+    clearFile($("#data-file"));
     await refresh();
     const warns = [...(r.parse?.warnings ?? []), ...(r.parse?.unknowns ?? [])].map((w) => w.message).join("；");
-    setStatus(`数据表已入库：${parseStatusText(r.parse)}（${r.created.tables} 张表）${warns ? " · " + warns : ""}`);
+    const imported = state.tables.find((t) => t.assetId === r.assetId);
+    if (imported) openTableMax(imported.id);
+    const message = `${r.created.tables && executionId ? "数据表已归入本次执行" : r.created.tables ? "数据表已归档" : "原件已归档"} · ${parseStatusText(r.parse)}${warns ? " · " + warns : ""}`;
+    setStatus(message);
+    const feedback = $("#data-upload")?.parentElement.querySelector(".action-feedback");
+    if (feedback) feedback.textContent = message;
   }));
   const btn = $("#exec-start");
   if (btn) btn.addEventListener("click", (ev) => runBusy(ev.target, "创建执行", async () => {
     if (!ui.topicId) throw new Error("请先选择/创建课题");
     const r = await api.startExecution({ topicId: ui.topicId, protocolId: $("#exec-proto").value, templateId: $("#exec-tmpl").value || undefined });
-    ui.executionId = r.executionId; ui.assetId = null; ui.prepExtra = 0; await refresh(); setStatus("执行已创建：进入准备稿（尚未开始实验）");
+    setDirty(false);
+    ui.createOpen = false;
+    await refresh();
+    activateNav("record", { id: r.executionId, guard: false });
+    setStatus("执行已创建：进入准备稿（尚未开始实验）");
   }));
+
 }
 
 /** 实验图：横向时间泳道——主线一条泳道，支路在分叉/汇合锚点间平行展开；
@@ -1780,19 +1542,21 @@ function diagramHtml(p, snap) {
   const L = computeLanes(snap.steps);
   const node = (s, offset, approx) => {
     const src = durationSourceOf(s);
+    const publicStep = Boolean(showcaseProtocol(p));
+    const duration = esc(formatDiagramDuration(s.durationMin));
     const bar = src === "unknown"
-      ? `<span class="dbar unknown" title="时长未知（不按 0）">时长未知</span>`
-      : `<span class="dbar ${src === "estimated" ? "est" : src === "computed" ? "computed" : "fixed"}" title="${src === "computed" ? "由量·速率计算" : src === "estimated" ? "估计" : "方案规定"}">${s.durationMin}min${src === "estimated" ? "·估" : src === "computed" ? "·算" : ""}</span>`;
-    const op = s.op.length > 16 ? `${s.op.slice(0, 16)}…` : s.op;
-    return `<div class="dnode ${ui.stepSel === s.id ? "sel" : ""}" data-step="${s.id}" title="${esc(s.op)}">
+      ? `<span class="dbar unknown" title="时长未知（不按 0）">${publicStep ? "时长未载明" : "时长未知"}</span>`
+      : `<span class="dbar ${src === "estimated" ? "est" : src === "computed" ? "computed" : "fixed"}" title="${src === "computed" ? "由量·速率计算" : src === "estimated" ? "估计" : "方案规定"}">${duration}${src === "estimated" ? "·估" : src === "computed" ? "·算" : ""}</span>`;
+    const op = !publicStep && s.op.length > 16 ? s.op.slice(0, 16) + "…" : s.op;
+    return `<button type="button" class="dnode ${ui.stepSel === s.id ? "sel" : ""}" data-step="${s.id}" title="${esc(s.op)}" aria-pressed="${ui.stepSel === s.id}">
       <div class="dop">${esc(op)}</div>
-      <div class="dmeta">${offset !== null ? `<span class="dtime">${timeLabel(offset, approx)}</span>` : ""}${bar}${s.slackMin ? `<span class="hint">余量:${s.slackMin}min</span>` : ""}${s.observeEnd ? `<span class="hint">终点:${esc(s.observeEnd)}</span>` : ""}</div>
-    </div>`;
+      <div class="dmeta">${offset !== null && !publicStep ? `<span class="dtime">${esc(timeLabel(offset, approx))}</span>` : ""}${bar}${s.slackMin ? `<span class="hint">余量 ${esc(formatDiagramDuration(s.slackMin))}</span>` : ""}${s.observeEnd ? `<span class="hint">终点:${esc(s.observeEnd)}</span>` : ""}</div>
+    </button>`;
   };
   // B3：时间等比——列宽按主线各步分钟数；未知/0 用最短基准（≥1）
-  const weightOf = (m) => Math.max(1, m.step.durationMin ?? 1);
-  const colTemplate = L.main.map((m) => `minmax(96px,${weightOf(m)}fr)`).join(" ");
-  let html = `<div class="diagram" style="grid-template-columns:${colTemplate}">`;
+  const weightOf = (m) => showcaseProtocol(p) ? 1 : Math.max(1, m.step.durationMin ?? 1);
+  const colTemplate = L.main.map((m) => `minmax(112px,${weightOf(m)}fr)`).join(" ");
+  let html = `<div class="diagram" role="region" aria-label="实验时间泳道，可横向滚动" tabindex="0" style="grid-template-columns:${colTemplate}">`;
   L.main.forEach((m, i) => {
     html += `<div class="dcell" style="grid-column:${i + 1};grid-row:1">${node(m.step, m.offset, m.approx)}${i < L.main.length - 1 ? `<span class="darrow-h">→</span>` : ""}</div>`;
   });
@@ -1810,7 +1574,8 @@ function diagramHtml(p, snap) {
   const estCount = snap.steps.filter((s) => durationSourceOf(s) === "estimated").length;
   const compCount = snap.steps.filter((s) => durationSourceOf(s) === "computed").length;
   const unkCount = snap.steps.filter((s) => durationSourceOf(s) === "unknown").length;
-  html += `</div><p class="hint">横轴：时间（等比，按各步分钟数；未知/未计时按最短基准）；纵轴：线程／泳道。虚线＝估计或时长未知${unkCount ? `（未知 ${unkCount} 步不按 0，其后为下界）` : ""}${estCount ? `（估计 ${estCount} 步）` : ""}；·算＝由量·速率计算${compCount ? `（${compCount} 步）` : ""}；已知主线 ${L.totalKnown}min。</p>`;
+  if (showcaseProtocol(p)) return html + '</div><details class="mini"><summary>图例</summary><p class="hint">节点按步骤先后排列。原文未载明的时长以未知显示。</p></details>';
+  html += `</div><p class="hint">横轴：时间（等比，按各步分钟数；未知/未计时按最短基准）；纵轴：线程／泳道。虚线＝估计或时长未知${unkCount ? `（未知 ${unkCount} 步不按 0，其后为下界）` : ""}${estCount ? `（估计 ${estCount} 步）` : ""}；·算＝由量·速率计算${compCount ? `（${compCount} 步）` : ""}；已知主线 ${esc(formatDiagramDuration(L.totalKnown, Boolean(unkCount)))}。</p>`;
   return html;
 }
 
@@ -1844,9 +1609,13 @@ async function exportDiagramPng(p, snap) {
   const el = document.querySelector(".diagram");
   if (!el) { setStatus("未找到实验图"); return; }
   const rect = el.getBoundingClientRect();
-  const w = Math.max(1, Math.ceil(rect.width)), h = Math.max(1, Math.ceil(rect.height));
+  const w = Math.max(1, Math.ceil(rect.width), el.scrollWidth), h = Math.max(1, Math.ceil(rect.height), el.scrollHeight);
   const css = await appCss();
-  const inner = new XMLSerializer().serializeToString(el);
+  const exported = el.cloneNode(true);
+  exported.style.width = `${w}px`;
+  exported.style.maxWidth = "none";
+  exported.style.overflow = "visible";
+  const inner = new XMLSerializer().serializeToString(exported);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="0" y="0" width="${w}" height="${h}"><div xmlns="http://www.w3.org/1999/xhtml" style="background:#f7f7f5"><style>${css}</style>${inner}</div></foreignObject></svg>`;
   const img = new Image();
   img.onload = () => {
@@ -1865,7 +1634,7 @@ async function exportDiagramPng(p, snap) {
 function stepEditorHtml(p, snap) {
   const s = ui.stepSel === "new" ? { id: "", op: "", params: {}, note: "", durationMin: null, estimated: false, durationSource: "unknown", amount: null, ratePerMin: null, slackMin: null, branch: null, observeEnd: "" } : snap.steps.find((x) => x.id === ui.stepSel);
   if (!s) return `<div class="stepeditor"><p class="hint">点击图中节点编辑步骤；保存将追加方案新快照（旧版本不动）。</p>
-    <div class="row"><input id="newstep-op" placeholder="新步骤操作名" /><button id="step-add">添加步骤</button><button disabled title="占位：AI 重排未接入">AI 重排（未实现）</button></div></div>`;
+    <div class="row"><input id="newstep-op" placeholder="新步骤操作名" /><button id="step-add">添加步骤</button></div></div>`;
   const paramsText = Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join("\n");
   const mainOpts = (cur) => snap.steps.filter((x) => !x.branch).map((x) => `<option value="${x.id}" ${x.id === cur ? "selected" : ""}>${esc(x.op)}</option>`).join("");
   const src = durationSourceOf(s);
@@ -1883,23 +1652,24 @@ function stepEditorHtml(p, snap) {
       <label>支路</label><input id="se-branch" value="${esc(s.branch ?? "")}" placeholder="空=主线" /></div>
     <div class="row"><label>分叉自</label><select id="se-fork"><option value="">（未指定）</option>${mainOpts(s.branchFrom)}</select>
       <label>汇合入</label><select id="se-merge"><option value="">（未指定）</option>${mainOpts(s.mergeInto)}</select>
-      <span class="hint">支路锚点：仅支路步骤生效；未指定则图中明示不猜</span></div>
+      <span class="hint">仅用于支路步骤</span></div>
     <div class="row"><label>观察终点</label><input id="se-end" value="${esc(s.observeEnd)}" /></div>
     <textarea id="se-params" rows="2" placeholder="参数，每行 键=值">${esc(paramsText)}</textarea>
     <div class="row"><label>备注</label><input id="se-note" value="${esc(s.note)}" /></div>
-    <div class="row"><input id="se-reason" placeholder="修改原因（必填）" /><button class="primary" id="step-save">保存步骤</button><button id="step-cancel">取消</button><button disabled title="占位：AI 重排未接入">AI 重排（未实现）</button></div>
+    <div class="row"><label for="se-reason">修改原因（可选）</label><input id="se-reason" />
+      <button class="primary" id="step-save">保存步骤</button><span class="action-feedback" role="status"></span><button id="step-cancel">取消</button></div>
   </div>`;
 }
 
 /** 影响分析面板：确定性传播与 AI 语义评估分栏；失败/未配置/stale 明示，不暗示无影响。 */
-function impactHtml(entityIds) {
+function impactHtml(entityIds, { whenEmpty = true } = {}) {
   const imps = state.impacts
     .filter((i) => entityIds.includes(i.change.entityId) && (!ui.topicId || i.topicId === ui.topicId))
     .slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  if (!imps.length) return `<div class="item impactpanel"><div class="meta">AI 影响分析</div><p class="hint">保存方案/记录/样品/测量修改后，这里自动登记影响分析。</p></div>`;
+  if (!imps.length) return whenEmpty ? `<div class="item impactpanel"><div class="meta">变更影响</div><p class="hint">保存修改后显示影响。</p></div>` : "";
   const STATUS = { pending: "待评估", running: "评估中", completed: "已完成", failed: "评估失败", stale: "已过时" };
   const ASSESS = { impact: "有影响", no_supported_impact_found: "未发现支持的影响", needs_review: "需人工复核" };
-  return `<div class="item impactpanel"><div class="meta">AI 影响分析（${imps.length}）<span class="hint">确定性时间传播独立计算；AI 只做语义评估</span></div>
+  return `<div class="item impactpanel"><div class="meta">变更影响（${imps.length}）<span class="hint">显示步骤时间变化及助手评估</span></div>
     ${imps.map((i) => {
       const disp = i.status === "failed" ? "failed" : i.status === "stale" ? (i.assessment === "no_supported_impact_found" ? "needs_review" : i.assessment ?? "not_analyzed") : i.status === "completed" ? i.assessment : "not_analyzed";
       const dispLabel = disp === "failed" ? "评估失败（≠无影响）" : disp === "not_analyzed" ? "未分析/进行中" : disp === "needs_review" ? "需人工复核" : ASSESS[disp];
@@ -1920,10 +1690,74 @@ function impactHtml(entityIds) {
           ${it.unknowns.length ? `<div class="hint warn">未知：${it.unknowns.map(esc).join("、")}</div>` : ""}
           ${it.suggestedAction ? `<div class="hint">建议：${esc(it.suggestedAction)}</div>` : ""}
         </div>`).join("")}` : ""}
-        ${(i.status === "pending" || i.status === "failed") ? `<div class="row"><button class="imp-run" data-id="${i.id}">运行 AI 语义评估</button></div>` : ""}
+        ${(i.status === "pending" || i.status === "failed") ? `<div class="row"><button class="imp-run" data-id="${i.id}">评估变更影响</button></div>` : ""}
       </details>`;
     }).join("")}
   </div>`;
+}
+
+function protocolStepDetailsHtml(snap, demo) {
+  const step = snap.steps.find((s) => s.id === ui.stepSel);
+  if (!step) return "";
+  const values = Object.entries(step.params ?? {}).map(([key, value]) => `<dt>${esc(key)}</dt><dd>${esc(value)}</dd>`).join("");
+  return `<section class="item protocol-step-details" aria-label="当前步骤"><h3>${esc(step.op)}</h3>
+    ${demo?.stepNotes[step.id] ? `<p>${esc(demo.stepNotes[step.id])}</p>` : step.note ? `<p>${esc(step.note)}</p>` : ""}
+    ${step.observeEnd ? `<p><strong>观察终点</strong> · ${esc(step.observeEnd)}</p>` : ""}
+    ${step.recordFields?.length ? '<p><strong>现场记录</strong> · ' + step.recordFields.map((field) => esc(field.label + (field.unit ? "（" + field.unit + "）" : ""))).join("、") + '</p>' : ""}
+    ${!step.note && !demo?.stepNotes[step.id] && !step.observeEnd && !values ? '<p class="hint">该步骤未补充操作说明与观察终点。</p>' : ""}
+    ${values ? `<dl class="read-fields">${values}</dl>` : ""}</section>`;
+}
+
+function protocolMainHtml() {
+  const p = currentProtocol();
+  if (!p) return `<p class="hint">在左栏选择方案，或用中间「＋新建方案」创建。图中节点可点击编辑；保存追加新快照，旧版本与已固定的执行/模板不受影响。</p>`;
+  const snap = viewSnapshot(p);
+  const viewingOld = snap.revision < p.revision;
+  const demo = showcaseProtocol(p);
+  if (!(ui.stepEditing && ui.stepSel === "new") && !snap.steps.some((step) => step.id === ui.stepSel)) ui.stepSel = snap.steps[0]?.id ?? null;
+  const revisions = demo?.revision ? [...p.revisions, demo.revision] : p.revisions;
+  return `
+    <div class="item" data-id="${p.id}">
+      <header class="protocol-reading-header"><h2>${esc(p.name)}</h2>
+        <dl class="read-fields">
+          ${snap.purpose ? `<dt>目标</dt><dd>${esc(snap.purpose)}</dd>` : ""}
+          ${snap.criteria ? `<dt>判据</dt><dd>${esc(snap.criteria)}</dd>` : ""}
+        </dl>
+      </header>
+      <div class="row"><label for="proto-rev">版本</label>
+        <select id="proto-rev">${revisions.map((r) => `<option value="${r.revision}" ${r.revision === snap.revision ? "selected" : ""}>${fmtVersion(r.revision)}${r.reason ? " · " + esc(r.reason) : ""}</option>`).join("")}</select>
+        </div>
+      ${viewingOld ? `<p class="hint warn">正在查看旧快照 ${fmtVersion(snap.revision)}（只读）；编辑将基于最新 ${fmtVersion(p.revision)} 追加。</p>` : ""}
+      ${diagramHtml(p, snap)}
+      ${protocolStepDetailsHtml(snap, demo)}
+      ${displayMode || viewingOld ? "" : ui.stepEditing ? stepEditorHtml(p, snap) :
+        `<details class="mini protocol-step-actions"><summary class="button primary">编辑</summary><div class="row"><button type="button" data-protocol-meta>方案信息</button>${ui.stepSel ? '<button type="button" data-edit-protocol-step>当前步骤</button>' : ''}<button type="button" data-add-protocol-step>新增步骤</button></div></details>`}
+    </div>`;
+}
+
+function protocolShowcaseImpactHtml(info, changed) {
+  const impact = info.impact;
+  return '<section class="show-card locus-impact"><h3>影响分析</h3>' +
+    '<div class="impact-route"><span>观察终点</span><span>第 28 天停止观察</span></div>' +
+    (changed
+      ? '<p class="show-eyebrow">' + (impact?.status === "completed" ? "已保存的语义评估" : "演示变更记录 · 人工说明") + '</p>' +
+        (impact?.summary ? '<details class="mini"><summary>语义评估摘要</summary><p>' + esc(impact.summary) + '</p></details>' : "") +
+        '<div class="impact-branches">' + info.impactNotes.map(([label, note]) => '<details><summary>' + esc(label) + '</summary><p>' + esc(note) + '</p></details>').join("") +
+        '</div><button type="button" data-show-protocol="original">返回原方案</button>'
+      : '<button type="button" class="primary" data-show-protocol="changed">查看一次变更</button>') + '</section>';
+}
+
+function sampleTimeline(execution, focusId) {
+  const samples = state.samples.filter((sample) => sample.executionId === execution.id && sample.id === focusId);
+  if (!samples.length) return recordSummaryHtml(execution);
+  return '<button type="button" class="quiet" data-record-sample-back>返回执行摘要</button><details class="mini sample-lineage" open><summary>样品轨迹</summary>' + samples.map((sample) =>
+    '<section tabindex="-1" data-sample-lineage="' + esc(sample.id) + '"><strong>' + esc(sample.shortName) + '</strong><ol>' + sample.states.map((revision) => {
+      const measurements = state.measurements.filter((m) => m.sampleId === sample.id && m.sampleStateRevision === revision.revision);
+      const entries = (execution.recordForm ? [execution.recordForm, ...(execution.recordForm.history ?? [])].flatMap((version) => version.rows) : []).filter((r) => r.sampleId === sample.id && r.sampleRevision === revision.revision);
+      return '<li><span>' + esc(fmtVersion(revision.revision)) + '</span>' +
+        measurements.map((m) => m.cellRef ? '<button type="button" data-table-id="' + esc(m.cellRef.tableId) + '" data-kernel-row="' + Number(m.cellRef.row) + '">' + esc(m.value + " " + m.unit) + '</button>' : '<span>' + esc(m.value + " " + m.unit) + '</span>').join("") +
+        entries.map((entry) => entry.source ? '<button type="button" data-record-source="' + esc(entry.id) + '">查看观察来源</button>' : '').join("") + '</li>';
+    }).join("") + '</ol></section>').join("") + '</details>';
 }
 
 function protocolSideHtml() {
@@ -1931,52 +1765,57 @@ function protocolSideHtml() {
   if (!p) return `<p class="hint">选择方案后显示元信息、来源原件与记录模板。</p>`;
   const snap = viewSnapshot(p);
   const viewingOld = snap.revision !== p.revision;
-  const tmpls = state.templates.filter((t) => t.protocolId === p.id);
   const src = p.sourceAssetId ? state.assets.find((a) => a.id === p.sourceAssetId) : null;
+  if (displayMode) {
+    const fields = [["目的", snap.purpose], ["判据", snap.criteria], ["条件", snap.conditions.join("、")], ["未知项", snap.unknowns.join("、")]];
+    return `<div class="item"><dl class="read-fields">${fields.filter(([, value]) => value).map(([label, value]) =>
+      `<dt>${label}</dt><dd>${esc(value)}</dd>`).join("")}</dl></div>
+      ${src ? `<details class="mini"><summary>来源原件 · ${esc(src.name)}</summary>${originalLink(src)}${scanControl(src)}<pre class="srcpre">${esc(src.text)}</pre></details>` : ""}`;
+  }
   return `
-    <div class="item">${!viewingOld ? `<details class="mini" open><summary>方案元信息</summary>
+    <div class="item">${!viewingOld ? `<details class="mini protocol-metadata"><summary>方案信息</summary>
       <div class="row"><label>目的</label><input data-field="purpose" value="${esc(snap.purpose)}" /></div>
       <div class="row"><label>判据</label><input data-field="criteria" value="${esc(snap.criteria)}" /></div>
       <div class="row"><label>条件</label><input data-field="conditions" value="${esc(snap.conditions.join(","))}" /></div>
       <div class="row"><label>未知项</label><input data-field="unknowns" value="${esc(snap.unknowns.join(","))}" /></div>
-      <div class="row"><input data-field="reason" placeholder="修改原因（必填）" /><button class="primary" id="proto-save">保存元信息</button></div></details>`
+      <div class="row"><input data-field="reason" aria-label="修改原因（可选）" placeholder="修改原因（可选）" /><button class="primary" id="proto-save">保存元信息</button><span class="action-feedback" role="status"></span></div></details>`
       : `<p class="hint">正在查看旧快照（只读）。</p>`}</div>
-    ${src ? `<details class="mini"><summary>来源原件 · ${esc(src.name)}</summary><pre class="srcpre">${esc(src.text)}</pre></details>` : ""}
-    <div class="item"><div class="meta">记录模板（${tmpls.length}）</div>
-      ${tmpls.map((t) => `<div class="row tmpl" data-id="${t.id}">
-        <span class="badge ${t.humanConfirmed ? "confirm" : "cand-pending"}">${t.humanConfirmed ? "已确认" : "待确认"}</span>
-        ${t.aiDraft ? `<span class="badge ai">AI 草稿</span>` : ""}
-        <span class="hint">固定 ${fmtVersion(t.protocolRevision)}${t.protocolRevision !== p.revision ? `（方案已变 → 当前 ${fmtVersion(p.revision)}，复用前须比较）` : ""} · ${t.fields.length} 字段</span>
-        ${!t.humanConfirmed ? `<button class="tmpl-confirm">人工确认</button>` : `<button class="tmpl-use">用于执行</button>`}
-      </div>`).join("") || `<p class="hint">暂无模板。</p>`}
-      <div class="row"><label><input type="checkbox" id="tmpl-ai" /> AI 草稿</label><button id="tmpl-create">生成模板（固定 ${fmtVersion(p.revision)}）</button></div>
-    </div>`;
+    ${src ? `<details class="mini"><summary>来源原件 · ${esc(src.name)}</summary>${originalLink(src)}${scanControl(src)}<pre class="srcpre">${esc(src.text)}</pre></details>` : ""}
+    `;
 }
 
 /** 5D 准备稿：基础快照图＋本次差异编辑（固定底部编辑区）；确认前可反复改，确认后冻结。 */
-/** 步骤记录表（B4）：左＝计划（来自本次快照，不改源方案）；右＝实际（用量/时长/意外影响到哪一环节）。 */
-function stepsTableHtml(e, snap) {
-  const steps = snap?.steps ?? [];
-  if (!steps.length) return `<p class="hint">本次快照无步骤（方案可能缺失）。</p>`;
-  const lastStepEv = (sid) => { const evs = e.events.filter((ev) => ev.kind === "step" && ev.stepId === sid); return evs[evs.length - 1]; };
-  const hasDev = (sid) => e.events.some((ev) => ev.kind === "deviation" && ev.stepId === sid);
-  const rows = steps.map((s) => {
-    const last = lastStepEv(s.id);
-    const plan = s.durationMin === null ? `<span class="dbar unknown">时长未知</span>` : `<span class="dbar ${s.estimated ? "est" : "fixed"}">${s.durationMin}min${s.estimated ? "·估" : ""}</span>`;
-    const others = steps.filter((x) => x.id !== s.id);
-    const dev = hasDev(s.id);
-    return `<tr data-step="${s.id}" data-op="${esc(s.op)}">
-      <td>${esc(s.op)}${s.branch ? ` <span class="hint">支路:${esc(s.branch)}</span>` : ""}</td>
-      <td>${plan}</td>
-      <td><input data-f="amount" value="${esc(last?.actual.amount ?? "")}" placeholder="用量" /></td>
-      <td><input data-f="dur" type="number" min="0" value="${last?.actual.durationMin ?? ""}" placeholder="分" /></td>
-      <td><label class="hint"><input type="checkbox" data-f="incident" ${dev ? "checked" : ""}/> 意外</label>
-        <div class="devtargets">${others.map((x) => `<label class="hint"><input type="checkbox" data-f="target" value="${x.id}" data-op="${esc(x.op)}"/> 影响:${esc(x.op)}</label>`).join("") || `<span class="hint">（无其它步骤）</span>`}</div></td>
-      <td><button class="steptbl-save">${last ? "更新" : "记录"}</button>${dev ? ` <span class="hint warn">已标意外</span>` : ""}</td>
-    </tr>`;
+function executionSnapshot(execution) {
+  const protocol = state.protocols.find((entry) => entry.id === execution.protocolId);
+  return execution.preparation?.snapshot ??
+    protocol?.revisions.find((revision) => revision.revision === (execution.preparation?.baseRevision ?? execution.protocolRevision));
+}
+
+function stepsLogHtml(execution, snapshot) {
+  const steps = snapshot?.steps ?? [];
+  if (!steps.length) return "";
+  const readonly = displayMode || state.display?.readOnly || execution.status === "done";
+  const rows = steps.map((step, index) => {
+    const last = execution.events.findLast((event) => event.kind === "step" && event.stepId === step.id);
+    const deviation = execution.events.findLast((event) => event.kind === "deviation" && event.stepId === step.id);
+    const draft = ui.stepDrafts?.[execution.id]?.[step.id];
+    const planned = step.durationMin === null ? "计划时长未知" : "计划 " + formatDiagramDuration(step.durationMin) + (step.estimated ? " · 估计" : "");
+    return `<article class="execution-step" data-step="${esc(step.id)}" data-op="${esc(step.op)}">
+      <header><strong>${index + 1}. ${esc(step.op)}</strong><small class="hint">${esc(planned)}</small></header>
+      ${readonly ? `<p class="hint">${esc([last?.actual.amount, last?.actual.durationMin != null ? last.actual.durationMin + " 分" : "", deviation?.text].filter(Boolean).join(" · ") || "暂无实录")}</p>` :
+        `<div class="execution-step-fields">
+          <label>实用量<input data-f="amount" value="${esc(draft?.amount ?? last?.actual.amount ?? "")}" /></label>
+          <label>实耗时（分）<input data-f="dur" type="number" min="0" value="${esc(draft?.dur ?? last?.actual.durationMin ?? "")}" /></label>
+        </div>
+        ${deviation ? `<p class="hint">已记偏差 · ${esc(deviation.text)}</p>` : ""}
+        <label class="step-incident"><input type="checkbox" data-f="incident"${draft?.incident ? " checked" : ""}> 记下偏差</label>
+        <div class="devtargets"><label>偏差说明<input data-f="deviation" value="${esc(draft?.deviation ?? "")}" /></label>
+          ${steps.filter((entry) => entry.id !== step.id).map((entry) => `<label><input type="checkbox" data-f="target" value="${esc(entry.id)}" data-op="${esc(entry.op)}"${draft?.targets?.includes(entry.id) ? " checked" : ""}> 影响 ${esc(entry.op)}</label>`).join("")}</div>
+        <button type="button" class="quiet steptbl-save">${last ? "更新实录" : "记下实录"}</button><span class="rowerr hint warn" role="status" hidden></span>`}
+      </article>`;
   }).join("");
-  return `<div class="tablewrap"><table class="grid steptbl"><thead><tr><th>步骤（计划）</th><th>计划时长</th><th>实际用量</th><th>实际时长</th><th>意外/影响</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="hint">左＝计划（本次快照，不改源方案）；右＝实际，逐行记录。实际开始/暂停/备注见下方「事件时间线」。</p>`;
+  return '<section class="show-card execution-step-log steptbl"><h3>步骤与偏差</h3>' +
+    '<p class="hint">按本次确认的方案记录实际操作。</p>' + rows + '</section>';
 }
 
 function preparationHtml(e, p, baseSnap) {
@@ -2005,12 +1844,48 @@ function preparationHtml(e, p, baseSnap) {
     </div>`;
 }
 
-function renderRecordOverview(content, note) {
-  note.hidden = true;
-  $("#mid-title").textContent = "实验记录";
-  content.classList.remove("is-empty", "reader");
-  content.classList.add("rich");
-  content.innerHTML = recordOverviewHtml(state, ui);
+function executionStatus(e) {
+  if (e.phase === "preparing") return "准备稿";
+  return e.status === "active" ? "记录进行中" : fmtEnum(e.status);
+}
+
+function recordOutputsHtml(execution) {
+  const output = execution.recordOutputs?.at(-1);
+  if (!output) return "";
+  const table = state.tables.find((item) => item.id === output.tableId);
+  return '<section class="show-card record-outputs"><h3>已整理的数据</h3><p>' + esc(output.description) + '</p><div class="show-actions">' +
+    (table ? '<button type="button" class="quiet" data-output-file="' + esc(table.assetId) + '">下载数据表</button>' : "") +
+    '<button type="button" class="quiet" data-output-file="' + esc(output.contextId) + '">下载引用文件</button>' +
+    (state.display?.readOnly ? "" : execution.status === "done" ? '<a href="#/analysis">前往数据分析</a>' : '<button type="button" class="primary" data-complete-record="' + esc(execution.id) + '">完成记录</button><p class="action-feedback" role="status"></p>') +
+    '</div></section>';
+}
+document.addEventListener("click", (event) => {
+  const complete = event.target.closest?.("[data-complete-record]");
+  if (complete) {
+    void runBusy(complete, "完成记录", async () => {
+      await api.completeExecution(complete.dataset.completeRecord);
+      await refresh();
+      showActionNotice("记录已完成，可以开始数据分析。");
+    });
+    return;
+  }
+  const trigger = event.target.closest?.("[data-output-file]");
+  const asset = trigger && state.assets.find((item) => item.id === trigger.dataset.outputFile);
+  if (!asset) return;
+  const href = URL.createObjectURL(new Blob([asset.text], { type: asset.name.endsWith(".csv") ? "text/csv;charset=utf-8" : "application/json" }));
+  const link = document.createElement("a"); link.href = href; link.download = asset.name; link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+});
+
+function recordSummaryHtml(e) {
+  const protocol = state.protocols.find((entry) => entry.id === e.protocolId);
+  const samples = state.samples.filter((sample) => sample.executionId === e.id);
+  const status = executionStatus(e);
+  const summary = [status, "方案 " + fmtVersion(e.protocolRevision), e.origin === "reconstructed" ? "文献重构" : ""].filter(Boolean).join(" · ");
+  if (ui.recordDetails === e.id) return '<button type="button" class="quiet" data-record-details>返回执行摘要</button>' + recordHtml();
+  return '<section class="item execution-summary"><h3>' + esc(protocol?.name || "实验执行") + '</h3><p class="hint">' + esc(summary) +
+    '</p><div class="show-actions">' + (samples.length ? '<a href="#/experiments/sample" class="quiet" data-record-samples>查看样品（' + samples.length + '）</a>' : "") +
+    (state.display?.readOnly ? "" : '<button type="button" class="quiet" data-record-details>管理本次执行</button>') + '</div></section>';
 }
 
 function recordHtml() {
@@ -2020,38 +1895,43 @@ function recordHtml() {
   if (!e) return `<p class="hint">在左栏选择执行；或选择手写图片进行 OCR。</p>`;
   const p = state.protocols.find((x) => x.id === e.protocolId);
   const baseSnap = p?.revisions.find((r) => r.revision === (e.preparation?.baseRevision ?? e.protocolRevision));
+  if (displayMode) return `<div class="item"><h3>${esc(p?.name ?? "实验执行")}</h3>
+    <p class="hint">${e.origin === "reconstructed" ? "文献重构 · " : ""}固定方案 ${fmtVersion(e.protocolRevision)} · ${executionStatus(e)}</p></div>
+    <details class="mini" open><summary>事件时间线（${e.events.length}）</summary>
+      ${e.events.map((ev) => `<p class="evrow">${esc(ev.text)}${ev.backfilled ? `<span class="hint">后补</span>` : ""}</p>`).join("") || "<p>暂无记录。</p>"}
+    </details>
+    ${state.measurements.filter((m) => state.samples.some((sample) => sample.id === m.sampleId && sample.executionId === e.id))
+      .map((m) => `<div class="item"><strong>${esc(String(m.value))} ${esc(m.unit)}</strong><p class="hint">${esc(m.note || m.method)}</p></div>`).join("")}`;
   if ((e.phase ?? "recording") === "preparing") return preparationHtml(e, p, baseSnap) + impactHtml([e.id]);
   const snap = e.preparation?.snapshot ?? baseSnap;
   const samples = state.samples.filter((s) => s.topicId === e.topicId);
   const meas = state.measurements.filter((m) => m.topicId === e.topicId);
   const KIND = { start: "开始", step: "步骤", pause: "暂停", resume: "恢复", note: "备注", deviation: "偏差" };
-  const suggest = ui.pauseSuggest;
   const nAdj = e.preparation?.adjustments.length ?? 0;
   const coveredIds = new Set(e.events.filter((ev) => ev.kind === "step").map((ev) => ev.stepId));
   const missing = (snap?.steps ?? []).filter((s) => !coveredIds.has(s.id));
   const unknownDur = (snap?.steps ?? []).filter((s) => s.durationMin === null).length;
   const hasStart = e.events.some((ev) => ev.kind === "start");
   return `
-    <div class="item" data-id="${e.id}">
-      <div class="meta">${esc(p?.name ?? e.protocolId)}${missingTag(state, "protocol", e.protocolId) ? ` <span class="badge warn">方案缺失</span>（来源不可溯）` : ""} · 固定 ${fmtVersion(e.protocolRevision)}${verMissing(p, e.protocolRevision) ? ` <span class="badge warn">缺失版本</span>（方案无此版）` : ""}${nAdj ? ` ＋ 本次差异 ${nAdj} 条` : ""} · <span class="badge ${e.status === "paused" ? "warn" : e.status === "active" ? "confirm" : ""}">${fmtEnum(e.status)}</span>${e.templateId ? " · 模板" : ""}</div>
+    <section class="item execution-overview" data-id="${e.id}">
+      <h3>${esc(p?.name ?? e.protocolId)}</h3>
+      <div class="execution-status"><span class="badge">${esc(executionStatus(e))}</span><span>方案 ${esc(fmtVersion(e.protocolRevision))}</span><span>步骤 ${(snap?.steps.length ?? 0) - missing.length}/${snap?.steps.length ?? 0}</span>${e.origin === "reconstructed" ? '<span class="badge warn">文献重构</span>' : ""}</div>
+      ${e.status === "active" && !hasStart ? '<div class="show-actions"><button class="primary" id="exec-begin">记录实际开始</button></div>' : ""}
+      <details class="mini"><summary>快照与执行操作</summary>
+      <div class="meta">${esc(p?.name ?? e.protocolId)}${missingTag(state, "protocol", e.protocolId) ? ` <span class="badge warn">方案缺失</span>（来源不可溯）` : ""} · 固定 ${fmtVersion(e.protocolRevision)}${verMissing(p, e.protocolRevision) ? ` <span class="badge warn">缺失版本</span>（方案无此版）` : ""}${nAdj ? ` ＋ 本次差异 ${nAdj} 条` : ""} · <span class="badge ${e.status === "paused" ? "warn" : e.status === "active" ? "confirm" : ""}">${executionStatus(e)}</span>${e.templateId ? " · 模板" : ""}</div>
       ${e.origin === "reconstructed" ? `<div class="hint"><span class="badge warn">文献重构</span> 本执行为历史文献重构（非本地实际实验）：事件与数值均为原文陈述的补记，来源原件 ${esc(state.assets.find((a) => a.id === e.sourceAssetId)?.name ?? e.sourceAssetId ?? "未标")}。</div>` : ""}
       ${e.preparation?.confirmedAt ? `<div class="hint">本次快照确认于 ${esc(fmtTime(e.preparation.confirmedAt))}（基础 ${fmtVersion(e.preparation.baseRevision)}${nAdj ? ` ＋ ${nAdj} 条差异` : "，无差异"}）；源方案后续不影响本次。</div>` : ""}
       <div class="hint">数据完整度：步骤记录 ${(snap?.steps.length ?? 0) - missing.length}/${snap?.steps.length ?? 0}${missing.length ? ` · 未记录：${missing.map((s) => esc(s.op)).join("、")}` : ""}${unknownDur ? ` · ${unknownDur} 步时长未知（不按 0 计）` : ""}</div>
-      ${e.status === "active" && !hasStart ? `<div class="row"><button class="primary" id="exec-begin">记录实际开始</button><span class="hint">由人记录，系统不代填。</span></div>` : ""}
       ${e.preparation?.snapshot ? `<details class="mini"><summary>另存新方案（不改源）</summary>
         <div class="row"><input id="saveas-name" placeholder="新方案名称" /><button id="exec-saveas">另存为新方案 r1</button></div>
         <p class="hint">把本次确认快照存为新方案；不默认改动全局源方案。</p></details>` : ""}
-      ${e.status === "active" ? `<div class="row"><input id="pause-reason" placeholder="暂停原因（必填）" />
-        <button id="exec-assist">AI 暂停建议</button><button class="primary" id="exec-pause">暂停</button><button id="exec-done">结束执行</button></div>
-        ${suggest ? `<div class="hint">AI 建议（仅建议，采纳由人决定）：风险[${suggest.risks.map(esc).join("、") || "—"}] 恢复检查[${suggest.resumeChecks.map(esc).join("、") || "—"}]${suggest.unknowns.length ? ` 未知[${suggest.unknowns.map(esc).join("、")}]` : ""}</div>` : ""}` : ""}
-      ${e.status === "paused" && e.pausedState ? `<div class="celledit">
-        <div class="hint">暂停于 ${esc(e.pausedState.at)} · 原因：${esc(e.pausedState.reason)}${e.pausedState.aiSuggested ? "（含 AI 建议）" : ""}</div>
-        <div class="hint">风险：${e.pausedState.risks.map(esc).join("、") || "—"} · 恢复检查：${e.pausedState.resumeChecks.map(esc).join("、") || "—"}</div>
-        <div class="row"><input id="resume-decision" placeholder="人的恢复决定（必填）" /><button class="primary" id="exec-resume">恢复执行</button></div>
-      </div>` : ""}
-    </div>
+      ${e.status === "active" ? '<button id="exec-done">结束本次记录</button>' : ""}
+      ${e.status === "paused" && e.pausedState ? `<div class="row"><label for="resume-decision">恢复历史记录</label>
+        <input id="resume-decision" placeholder="恢复依据" /><button id="exec-resume">恢复</button></div>` : ""}
+      </details>
+    </section>
     <div class="item">
-      <details class="mini"><summary>事件时间线（${e.events.length}，默认折叠）</summary>
+      <details class="mini"><summary>事件时间线 · ${e.events.length} 条</summary>
       ${e.events.map((ev) => ui.editEventId === ev.id ? `<div class="celledit" data-evid="${ev.id}">
           <div class="row"><label>内容</label><input data-field="evText" value="${esc(ev.text)}" /></div>
           <div class="row"><label>实际用量</label><input data-field="evAmount" value="${esc(ev.actual.amount ?? "")}" />
@@ -2074,7 +1954,7 @@ function recordHtml() {
       </details>
       </details>
     </div>
-    <div class="item"><div class="meta">样品与测量（本课题）</div>
+    <details class="item mini execution-measurements"><summary>样品与测量 · ${samples.length} 个样品</summary>
       ${samples.map((s) => {
         const last = s.states[s.states.length - 1];
         const mOfS = meas.filter((m) => m.sampleId === s.id);
@@ -2100,91 +1980,76 @@ function recordHtml() {
         <div class="row"><input data-field="mNote" value="${esc(m.note)}" /><input data-field="mReason" placeholder="修改原因（必填）" />
           <button class="meas-save">保存</button><button class="history-btn">历史(${m.history.length})</button></div>
       </div>`).join("")}
-    </div>`;
+    </details>`;
 }
 
 // ── 5E：数据处理与分析 / 上下文AI对话 ──────────────────────
 function currentChat() { return state.chats.find((c) => c.id === ui.chatId) ?? null; }
-const collectPicks = (cls) => [...$$(`.${cls}:checked`)].map((cb) => ({ kind: cb.dataset.kind, id: cb.dataset.id }));
-
-/** 新建会话字段（按需展开，落在会话管理页）。事件走文档级委托。会话无「标题/目的」字段。 */
-function chatFormHtml() {
-  if (!ui.topicId) return `<p class="hint">先在上方选择课题，再创建对话。</p>`;
-  const { execs, tables, meas, protos, cards } = topicObjects(state, ui);
-  const subqs = state.subquestions.filter((s) => s.topicId === ui.topicId);
-  const conf = cards.filter((c) => c.audit === "confirm");
-  const row = (kind, id, label) => `<label class="ctxpick"><input type="checkbox" class="ch-scope" data-kind="${kind}" data-id="${id}"/> ${esc(label)}</label>`;
-  return `
-    <select id="ch-subq"><option value="">（课题层，不挂子问题）</option>${subqs.map((s) => `<option value="${s.id}">${esc(s.question)}</option>`).join("")}</select>
-    <p class="hint">默认已选（已入候选知识卡，可取消）：</p>
-    ${conf.length ? conf.map((c) => `<label class="ctxpick"><input type="checkbox" class="ch-scope" data-kind="card" data-id="${c.id}" checked/> ${esc(c.scope || c.rawText.slice(0, 24))}</label>`).join("") : `<p class="hint">暂无。</p>`}
-    <details class="mini"><summary>其他可选（折叠：执行/测量/表/方案/其余卡）</summary>
-      ${execs.map((e) => row("execution", e.id, refLabel(state, { kind: "execution", id: e.id }))).join("")}
-      ${meas.map((m) => row("measurement", m.id, refLabel(state, { kind: "measurement", id: m.id }))).join("")}
-      ${tables.map((t) => row("table", t.id, refLabel(state, { kind: "table", id: t.id }))).join("")}
-      ${protos.map((p) => row("protocol", p.id, refLabel(state, { kind: "protocol", id: p.id }))).join("")}
-      ${cards.filter((c) => c.audit !== "confirm").map((c) => row("card", c.id, `知识卡 · ${c.scope || c.rawText.slice(0, 20)}`)).join("")}
-    </details>
-    <button class="primary" id="ch-create" type="button">创建会话</button>`;
-}
-
-/** 会话管理页列表（用所属对象与范围摘要识别；无标题字段）。 */
-function chatListHtml() {
-  const cs = state.chats.filter((c) => !ui.topicId || c.topicId === ui.topicId);
-  if (!cs.length) return emptyStateHtml("chat", "还没有会话", "围绕课题或子问题新建会话，先选范围再讨论。");
-  return cs.map((c) => {
-    const q = state.subquestions.find((x) => x.id === c.subquestionId);
-    const running = c.messages.some((m) => m.status === "running");
-    return `<article class="paper-item ${c.id === ui.chatId ? "active" : ""}" data-chatrow="${c.id}">
-      <div class="pi-main">
-        <div class="pi-title">${esc(q ? q.question : topicName(c.topicId) ?? "课题对话")}${running ? ` <span class="badge warn">进行中</span>` : ""}</div>
-        <div class="pi-meta">${c.scope.length} 个对象 · ${c.messages.length} 条消息 · 最近 ${esc(fmtTime(c.updatedAt))}</div>
-      </div>
-      <div class="pi-actions"><button class="mini-act chat-open" type="button" data-chat="${c.id}">进入</button></div>
-    </article>`;
-  }).join("");
-}
-
-/** 会话管理页：主体＝会话列表；新建会话按需展开。 */
-function renderChatManage(content, note) {
-  note.hidden = true;
-  $("#mid-title").textContent = "对话";
-  content.classList.remove("is-empty", "reader");
-  content.classList.add("rich");
-  const cs = state.chats.filter((c) => !ui.topicId || c.topicId === ui.topicId);
-  content.innerHTML = `
-    <details class="mini chat-new"><summary>＋新建会话</summary>${chatFormHtml()}</details>
-    <p class="hint">共 ${cs.length} 段会话；点「进入」开始讨论。会话无标题字段，按所属对象与范围识别。</p>
-    <div class="chat-list">${chatListHtml()}</div>`;
-}
-
-function chatHtml(c) {
-  const msgs = c.messages.map((m) => {
-    if (m.role === "user") return `<div class="chatmsg user"><p>${esc(m.content)}</p></div>`;
-    const badge = { running: `<span class="badge warn">运行中</span>`, done: "", failed: `<span class="badge cand-pending">失败</span>`, cancelled: `<span class="badge">已取消</span>` }[m.status];
-    let body;
-    if (m.status === "running") body = `<p class="hint">等待 AI 返回… <button class="chat-cancel" data-mid="${m.id}">取消</button></p>`;
-    else if (m.status === "failed") body = `<p class="hint">失败：${esc(m.error ?? "")} <button class="chat-retry" data-mid="${m.id}">重试</button></p>`;
-    else if (m.status === "cancelled") body = `<p class="hint">已取消：返回内容被丢弃，不写入。 <button class="chat-retry" data-mid="${m.id}">重试</button></p>`;
-    else body = `<p>${esc(m.content)}</p>
-      ${m.sources.length ? `<details class="mini"><summary>来源（${m.sources.length}）</summary><ul>${m.sources.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></details>` : ""}
-      ${m.snapshot ? `<details class="mini"><summary>本次冻结快照 · hash ${m.snapshot.hash.slice(0, 12)}…</summary>${snapshotHtml(m.snapshot)}</details>` : ""}`;
-    return `<div class="chatmsg assistant">${badge}${body}</div>`;
-  }).join("");
-  const running = c.messages.some((m) => m.status === "running");
-  return `<div class="chatlog">${msgs || `<p class="hint">还没有消息。输入问题开始讨论（范围与采纳见右栏）。</p>`}</div>
-    ${ui.chatNew ? `<button class="chat-jump" id="chat-jump" type="button">有新消息 ↓</button>` : ""}
-    <div class="chat-inputbar"><textarea id="chat-text" rows="2" placeholder="围绕本课题/子问题与已选对象提问…">${esc(chatDrafts.get(c.id) ?? "")}</textarea>
-    <button class="primary" id="chat-send" ${running ? "disabled" : ""}>${running ? "回答运行中…" : "发送"}</button></div>`;
+function openChatContext(chat = null) {
+  const creating = !chat;
+  const topicId = chat?.topicId ?? ui.topicId;
+  if (!topicId) { showActionNotice("先选择课题，再新建对话。", "error"); return; }
+  const readonly = displayMode || state.display?.readOnly;
+  const visible = topicObjects(state, { topicId });
+  const refKey = (ref) => ref.kind + ":" + ref.id + (ref.revision ? ":" + ref.revision : "");
+  const scope = chat?.scope ?? [];
+  const executionRefs = visible.execs.flatMap((execution) => {
+    const record = execution.recordOutputs?.at(-1);
+    return [{ kind: "execution", id: execution.id }, ...(record ? [{ kind: "table", id: record.tableId }, { kind: "asset", id: record.contextId }] : [])];
+  });
+  const outputRefs = state.analysisTasks.filter((task) => task.topicId === topicId).flatMap((task) => {
+    const output = task.analysisOutputs?.at(-1);
+    const tables = state.tables.filter((table) => table.kernelRun?.taskId === task.id).map((table) => ({ kind: "table", id: table.id }));
+    return [...(output ? [{ kind: "asset", id: output.assetId }] : []), ...tables];
+  });
+  const related = new Map([...scope, ...executionRefs, ...outputRefs,
+    ...libraryRows(state, topicId).map((row) => row.ref)].map((ref) => [refKey(ref), ref]));
+  const selected = new Set(scope.map(refKey));
+  const optional = [...related.values()].filter((ref) => !readonly || selected.has(refKey(ref)))
+    .map((ref) => ({ ref, included: selected.has(refKey(ref)) }));
+  const fixed = chat?.messages.findLast((message) => message.snapshot)?.snapshot;
+  const view = { id: chat?.id || "new-chat", topicId, subquestionId: chat?.subquestionId, core: [], optional };
+  const subquestions = state.subquestions.filter((q) => q.topicId === topicId);
+  const questionHtml = creating ? '<label class="context-node"><span class="sr-only">对话范围</span><select id="ch-subq"><option value="">围绕整个课题</option>' +
+    subquestions.map((question) => '<option value="' + esc(question.id) + '">' + esc(question.question) + '</option>').join("") + '</select></label>' : "";
+  const dialog = workbenchDialog(creating ? "新建对话 · 选取依据" : "对话 · 引用地图",
+    contextMapHtml(state, {}, view, { chat: true, questionHtml }) +
+    (readonly ? "" : '<div class="show-actions"><button type="button" class="primary" data-save-chat-scope>' + (creating ? "创建对话" : "保存本次引用") +
+      '</button><p role="status" class="action-feedback"></p></div>') +
+    (fixed ? '<details class="mini"><summary>上一轮回答的依据</summary>' + snapshotHtml(fixed) + '</details>' : ""));
+  if (readonly) dialog.querySelectorAll(".cand-toggle").forEach((field) => { field.disabled = true; });
+  dialog.querySelector("[data-save-chat-scope]")?.addEventListener("click", (event) => {
+    void runBusy(event.currentTarget, creating ? "创建对话" : "保存引用", async () => {
+      const picks = [...dialog.querySelectorAll(".cand-toggle:checked")].map((input) => optional[Number(input.dataset.idx)]?.ref).filter(Boolean);
+      if (picks.length > 24) throw new Error("一次最多选取 24 条引用。");
+      if (creating) {
+        const created = await api.createChat({ topicId, subquestionId: dialog.querySelector("#ch-subq")?.value || undefined, scope: picks });
+        state = await api.getState();
+        dialog.close();
+        ui.chatList = false;
+        activateNav("chat", { id: created.chatId, guard: false });
+      } else {
+        await api.setChatScope(chat.id, picks);
+        state = await api.getState();
+        dialog.close();
+        renderMiddle();
+      }
+    });
+  });
+  dialog.querySelector(".context-workspace")?.addEventListener("change", (event) => {
+    if (!event.target.classList.contains("cand-toggle")) return;
+    event.target.closest(".context-node").dataset.included = String(event.target.checked);
+    dialog.querySelector(".context-count").textContent = dialog.querySelectorAll(".cand-toggle:checked").length;
+  });
 }
 
 function chatRightHtml() {
   const c = currentChat();
   if (!c) return `<p class="hint">选择会话后：这里显示范围、建议采纳与最近一次冻结快照。</p>`;
   const q = c.subquestionId ? state.subquestions.find((x) => x.id === c.subquestionId) : null;
-  let h = `<p><b>范围</b>：课题「${esc(topicName(c.topicId) ?? c.topicId)}」${q ? ` → 子问题「${esc(q.question)}」` : ""}</p>
-    <ul>${c.scope.map((r) => `<li>${esc(refLabel(state, r))} <span class="hint">${fmtKind(r.kind)}:${r.id}</span></li>`).join("") || `<li class="hint">未选对象（仅课题层）。</li>`}</ul>
-    <p class="hint"><b>建议采纳</b>：讨论不修改对象；逐条预览＋人工确认后才写入目标。</p>`;
+  let h = '<button type="button" class="quiet" data-chat-close>收起</button><h3>' + esc(q?.question || topicName(c.topicId)) +
+    '</h3><ul>' + (c.scope.map((r) => '<li>' + esc(refLabel(state, r)) + '</li>').join("") || '<li>课题层</li>') + '</ul>';
+  if (displayMode) return h;
   const proposals = c.messages.flatMap((m) => m.proposals.map((p, i) => ({ m, p, i })));
   h += proposals.length
     ? proposals.map(({ m, p, i }) => `<div class="item"><p>${esc(p.preview)}</p>
@@ -2221,6 +2086,66 @@ function ocrHtml(asset) {
 }
 
 /** 左栏工具：方案导航=模板；记录导航=样品/图片；文献导航=映射/比较。 */
+function sampleDetailHtml(sample) {
+  if (!sample) return '<a href="#/experiments/sample">返回样品管理</a>';
+  const execution = state.executions.find((entry) => entry.id === sample.executionId);
+  const protocol = execution && state.protocols.find((entry) => entry.id === execution.protocolId);
+  const current = sample.states.at(-1);
+  const entries = [...sample.states].sort((a, b) => (b.occurredAt || b.at).localeCompare(a.occurredAt || a.at) || b.revision - a.revision);
+  const row = (entry) => '<li><time datetime="' + esc(entry.occurredAt || entry.at) + '">' +
+    esc(entry.occurredAt ? fmtTime(entry.occurredAt) : "录入 " + fmtTime(entry.at)) + '</time><strong>' + esc(entry.handling || (entry.revision === 1 ? "建立样品" : "更新状态")) + '</strong>' +
+    '<small>' + esc([entry.location || "位置未记录", entry.storageConditions || "放置条件未记录", entry.use].filter(Boolean).join(" · ")) +
+    '</small>' + (entry.note ? '<p>' + esc(entry.note) + '</p>' : "") + '</li>';
+  return '<section class="show-card sample-detail-card"><h2>' + esc(sample.displayName) + '</h2><p class="hint">' +
+    esc([sample.shortName !== sample.displayName ? sample.shortName : "", sample.origin === "reconstructed" ? "文献重构" : ""].filter(Boolean).join(" · ")) +
+    '</p><dl class="read-fields"><dt>存放位置</dt><dd>' + esc(current?.location || "未记录") + '</dd><dt>放置条件</dt><dd>' +
+    esc(current?.storageConditions || "未记录") + '</dd><dt>来源记录</dt><dd>' + (execution
+      ? '<a href="#/record/' + encodeURIComponent(execution.id) + '">' + esc(protocol?.name || "查看执行记录") + '</a>' : '未关联') + '</dd></dl></section>' +
+    '<section class="show-card sample-timeline"><h3>样品时间轴</h3><ol>' + entries.map(row).join("") + '</ol>' +
+    (state.display?.readOnly ? "" : '<details><summary>追加样品事件</summary><form data-sample-event><label>发生时间<input type="datetime-local" name="time"></label>' +
+      '<label>执行操作<input name="operation" required placeholder="如转入冷柜、分样"></label><label>存放位置<input name="location" value="' + esc(current?.location) +
+      '"></label><label>放置条件<input name="storage" value="' + esc(current?.storageConditions) +
+      '"></label><label>备注<input name="note"></label><button type="submit" class="primary">保存事件</button><p class="action-feedback" role="status"></p></form></details>') +
+    '</section>';
+}
+
+$("#mid-content").addEventListener("submit", (ev) => {
+  const form = ev.target;
+  if (!form.matches("[data-sample-event]") || ui.nav !== "sample") return;
+  ev.preventDefault();
+  const sample = state.samples.find((entry) => entry.id === ui.sampleId);
+  const data = new FormData(form);
+  if (!sample) return;
+  void runBusy(form.querySelector("button"), "保存样品事件", async () => {
+    await api.addSampleState(sample.id, {
+      amount: sample.states.at(-1).amount, handling: data.get("operation"), location: data.get("location"),
+      storageConditions: data.get("storage"), note: data.get("note"), use: sample.states.at(-1).use,
+      occurredAt: data.get("time") ? new Date(data.get("time")).toISOString() : undefined,
+    });
+    setDirty(false);
+    await refresh();
+    setStatus("样品事件已加入时间轴");
+  });
+});
+
+function sampleCreateHtml() {
+  const executions = state.executions.filter((e) => e.topicId === ui.topicId && e.phase !== "preparing");
+  const options = executions.map((e) => {
+    const name = state.protocols.find((p) => p.id === e.protocolId)?.name || "执行记录";
+    return '<option value="' + esc(e.id) + '"' + (ui.executionId === e.id ? " selected" : "") + '>' + esc(name + " · " + fmtTime(e.createdAt)) + '</option>';
+  }).join("");
+  return `<details class="mini"><summary>新建样品</summary>
+    <label for="smp-execution">来源执行</label><select id="smp-execution" required><option value="">选择执行</option>${options}</select>
+    ${executions.length ? "" : '<p class="hint">请先确认一次实验执行。</p>'}
+    <div class="row"><input id="smp-short" placeholder="短号（唯一，如 S1）" /><input id="smp-display" placeholder="显示名（可后改）" /></div>
+    <div class="row"><input id="smp-value" placeholder="用量（必填）" /><input id="smp-unit" placeholder="单位" />
+      <label><input type="checkbox" id="smp-est" /> 估计</label></div>
+    <div class="row"><label>建立时间<input type="datetime-local" id="smp-time" /></label><label>放置条件<input id="smp-storage" placeholder="如避光、室温" /></label></div>
+    <div class="row"><input id="smp-handling" placeholder="处理" /><input id="smp-use" placeholder="用途" /><input id="smp-location" placeholder="存放位置（可选）" /></div>
+    <button class="primary" id="smp-create"${executions.length ? "" : " disabled"}>创建样品</button>
+  </details>`;
+}
+
 function renderRecordTools(box) {
   const samples = state.samples.filter((s) => !ui.topicId || s.topicId === ui.topicId);
   const imgs = state.assets.filter((a) => a.kind === "image" && (!ui.topicId || a.topicId === ui.topicId || !a.topicId));
@@ -2228,26 +2153,21 @@ function renderRecordTools(box) {
     <div class="pane-title">样品（短号稳定，改名不破引用）</div>
     ${samples.map((s) => `<div class="item smp" data-id="${s.id}">
       <div class="meta"><strong>${esc(s.shortName)}</strong> · ${s.states.length} 状态${s.origin === "reconstructed" ? ` · <span class="badge warn">文献重构</span>` : ""}</div>
-      <div class="row"><input data-field="smpName" value="${esc(s.displayName)}" /><button class="smp-rename">改名</button><button class="smp-open" data-smp-open="${s.id}">详情</button></div>
+      <div class="row"><input data-field="smpName" value="${esc(s.displayName)}" /><button class="smp-rename">改名</button></div>
       <details class="mini"><summary>追加状态（分样/处理/用途）</summary>
         <div class="row"><input data-field="stValue" placeholder="用量（必填）" /><input data-field="stUnit" placeholder="单位" />
           <label><input type="checkbox" data-field="stEst" /> 估计</label></div>
         <div class="row"><input data-field="stHandling" placeholder="处理" /><input data-field="stUse" placeholder="用途" /></div>
-        <div class="row"><input data-field="stNote" placeholder="备注" /><button class="smp-state">追加状态</button></div>
+        <div class="row"><input data-field="stLocation" placeholder="存放位置（可选）" value="${esc(s.states.at(-1)?.location ?? "")}" /><input data-field="stNote" placeholder="备注" /></div>
+        <div class="row"><button class="smp-state">追加状态</button></div>
       </details>
-      <div class="hint">历史：${s.states.map((st) => `${fmtVersion(st.revision)} ${esc(st.amount.value)}${esc(st.amount.unit)}${st.amount.estimated ? "(估)" : ""}`).join(" → ")}</div>
+      <div class="hint">历史：${s.states.map((st) => `${fmtVersion(st.revision)} ${esc(st.amount.value)}${esc(st.amount.unit)}${st.amount.estimated ? "(估)" : ""}${st.location ? ` · ${esc(st.location)}` : ""}`).join(" → ")}</div>
     </div>`).join("") || `<p class="hint">暂无样品。</p>`}
-    <details class="mini"><summary>新建样品</summary>
-      <div class="row"><input id="smp-short" placeholder="短号（唯一，如 S1）" /><input id="smp-display" placeholder="显示名（可后改）" /></div>
-      <div class="row"><input id="smp-value" placeholder="用量（必填）" /><input id="smp-unit" placeholder="单位" />
-        <label><input type="checkbox" id="smp-est" /> 估计</label></div>
-      <div class="row"><input id="smp-handling" placeholder="处理" /><input id="smp-use" placeholder="用途" /></div>
-      <button class="primary" id="smp-create">创建样品</button>
-    </details>
+    ${sampleCreateHtml()}
     <div class="pane-title">手写图片（OCR）</div>
-    <details class="mini"><summary>上传原图（PNG/JPEG/WebP）</summary>
-      <input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" />
-      <button id="img-import">归档原图</button>
+    <details class="mini"><summary>上传原图</summary>
+      ${filePicker("img-file", "image")}
+      <button id="img-import">归档原图</button><p class="action-feedback" role="status"></p>
     </details>
     ${imgs.map((a) => `<div class="material ${a.id === ui.assetId ? "active" : ""}" data-aid="${a.id}">
       <div class="m-title">${esc(a.name)}</div><div class="m-meta">图片 · ${a.bytes}B · OCR ${state.ocrs.filter((o) => o.assetId === a.id).length}</div>
@@ -2257,86 +2177,231 @@ function renderRecordTools(box) {
 // ── 事件 ────────────────────────────────────────────────────
 /** 工作区跳转（课题首页/待办/条目页的入口按钮）。 */
 document.addEventListener("click", (ev) => {
+  const bk = ev.target.closest("[data-back]"); if (bk) { ev.preventDefault(); backToList(); return; }
   const b = ev.target.closest(".goto"); if (!b) return;
   if (!guardLeave()) return;
-  if (b.dataset.topic) ui.topicId = b.dataset.topic;
-  if (b.dataset.paper) ui.paperId = b.dataset.paper;
-  ui.nav = b.dataset.goto; ui.highlight = null; ui.cell = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false;
-  ui.topicPane = "overview"; ui.subqId = null; ui.paperView = "manage";
-  ui.protocolView = "manage"; ui.protocolEdit = false;
-  ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null;
-  ui.chatView = "manage";
-  renderAll();
+  if (ui.nav === "knowledge" && b.dataset.goto !== "knowledge" && !kzLeaveGuard()) return; // 离开知识页先确认未提交的核对内容
+  if (b.dataset.topic) switchTopic(b.dataset.topic);
+  if (b.dataset.paper && b.dataset.goto === "knowledge") {
+    ui.paperId = b.dataset.paper;
+    ui.kzPanel = "cards";
+    if (ui.nav === "knowledge" && !ui.kzReviewId) { renderAll(); return; }
+  }
+  activateNav(b.dataset.goto, { guard: false });
 });
 document.addEventListener("click", (ev) => {
+  const control = ev.target.closest("[data-toggle-create], [data-toggle-tools], [data-manage-open], [data-manage-paper]");
+  if (control) {
+    if (control.dataset.manageOpen) { activateNav(ui.nav, { id: control.dataset.manageOpen }); return; }
+    if (control.dataset.managePaper) {
+      if (!allowNavigation()) return;
+      activateNav("papers", { id: ui.paperManageId === control.dataset.managePaper ? null : "manage/" + control.dataset.managePaper, guard: false });
+      return;
+    }
+    const key = control.hasAttribute("data-toggle-create") ? "createOpen" : "toolsOpen";
+    if (ui[key] && !allowNavigation()) return;
+    ui[key] = !ui[key];
+    renderCreateArea();
+    control.setAttribute("aria-expanded", String(ui[key]));
+    const target = $(key === "createOpen" ? "#create-area" : "#tools-area");
+    if (ui[key]) {
+      target.scrollIntoView({ block: "nearest" });
+      target.querySelector("input, select, textarea, summary")?.focus({ preventScroll: true });
+    }
+    return;
+  }
   const b = ev.target.closest(".empty-act"); if (!b) return;
   const act = b.dataset.act ?? "";
   if (act === "focus-create") {
     const box = $("#create-area");
     const target = box?.querySelector("input:not([type=file]), textarea, select, button");
+    if (box?.hidden) { ui.createOpen = true; renderCreateArea(); }
     box?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
     target?.focus({ preventScroll: true });
     return;
   }
   if (act.startsWith("goto:")) activateNav(act.slice(5));
 });
-$("#nav").addEventListener("click", (ev) => {
-  const b = ev.target.closest(".navitem"); if (!b || b.disabled) return;
-  activateNav(b.dataset.nav);
+
+document.addEventListener("change", (event) => {
+  if (event.target.id !== "workbench-task") return;
+  const previous = ui.taskId;
+  activateNav("analysis", { id: event.target.value });
+  if (ui.taskId === previous) event.target.value = previous ?? "";
 });
-// 页头「当前课题」（容器 #curtopic 常驻，用委托）：点击打开切换器弹层
-$("#curtopic").addEventListener("click", (ev) => {
-  if (!ev.target.closest("#topic-switch-btn")) return;
-  openTopicSwitcher();
+document.addEventListener("click", async (event) => {
+  if (event.target.id === "kernel-run") ui.kernelRunId = null;
+  const button = event.target.closest("[data-download-kernel], [data-register-kernel]");
+  if (!button || button.disabled || !ui.taskId || ui.nav !== "analysis") return;
+  const status = button.parentElement.querySelector("[role=status]");
+  const taskId = ui.taskId, runId = button.dataset.downloadKernel ?? button.dataset.registerKernel;
+  const endpoint = exerciseUrl("/api/analysis/tasks/" + encodeURIComponent(taskId) + "/kernel/" + encodeURIComponent(runId));
+  button.disabled = true;
+  status.textContent = button.hasAttribute("data-register-kernel") ? "正在准备结果表…" : "正在准备脚本…";
+  try {
+    if (button.hasAttribute("data-register-kernel")) {
+      const result = await fetch(endpoint + "/table", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const payload = await result.json();
+      if (!result.ok) throw new Error(payload.error || "无法生成结果表。");
+      state = await api.getState();
+      status.textContent = "结果表已生成，确认登记后入库。";
+      if (ui.nav === "analysis" && ui.taskId === taskId && allowNavigation()) {
+        ui.databasePreferredTable = payload.tableId;
+        activateNav("database", { guard: false });
+      }
+      return;
+    }
+    const ret = await fetch(endpoint + "/script");
+    if (!ret.ok) throw new Error((await ret.json()).error || "脚本读取失败。");
+    const url = URL.createObjectURL(await ret.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "locus-" + runId + ".py";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status.textContent = "已准备好复现脚本。";
+  } catch (error) {
+    status.textContent = humanError(error);
+  } finally { button.disabled = false; }
+});
+let databaseBrowser = null;
+function renderDatabasePage(mount, preferredTable) {
+  mount.innerHTML = researchDatabaseShellHtml(Boolean(state.display?.readOnly));
+  const root = mount.querySelector(".research-db");
+  void mountResearchDatabase(root, {
+    topicId: ui.topicId, api, getState: () => state,
+    syncState: async () => { state = await api.getState(); },
+    humanError, notify: showActionNotice, openTable: openTableMax,
+    selected: ui.researchDatabaseId, onSelect: (id) => { ui.researchDatabaseId = id; },
+    legacyHtml: databaseTablesHtml(state, ui.topicId),
+    openLegacy: (target) => legacyDatabasePage(target, preferredTable),
+  }).catch((error) => { if (root.isConnected) root.textContent = humanError(error).message; });
+}
+async function legacyDatabasePage(root, preferredTable) {
+  if (!root || root.dataset.mounted) return;
+  root.dataset.mounted = "true";
+  try {
+    const { mountDatabaseBrowser } = await import("./lib/pages/database-browser.js");
+    if (ui.nav !== "database" || !root.isConnected) return;
+    const browser = await mountDatabaseBrowser(root, {
+      state, topicId: ui.topicId, api, preferredTable,
+      onOpenTable({ id, rowIndex, version }) {
+        const table = state.tables.find((item) => item.id === id);
+        if (!table || version && version !== "r:" + table.revision) {
+          root.querySelector("[data-db-feedback]").textContent = "该版本原表当前无法在工作台打开。";
+          return;
+        }
+        openTableMax(id, rowIndex);
+      },
+      onOpenSource({ kind, id, runId }) {
+        if (!allowNavigation()) return;
+        const nav = { paper: "papers", execution: "record", analysisTask: "analysis" }[kind];
+        if (!nav || !detailExists(nav, id)) return;
+        if (nav === "analysis" && runId) ui.kernelRunId = runId;
+        activateNav(nav, { id, guard: false });
+        if (nav === "analysis" && runId) {
+          renderMiddle();
+          const task = state.analysisTasks.find((item) => item.id === id);
+          if (task) showKernelPreview(state, visibleKernel(ui, task));
+        }
+      },
+    });
+    if (ui.nav === "database" && root.isConnected) databaseBrowser = browser; else browser.destroy();
+  } catch {
+    if (root.isConnected) root.textContent = "数据集暂时无法读取，可以查看下方原表。";
+  }
+}
+function renderSectionNavigation() {
+  const experiment = ui.nav === "experiments";
+  const data = ui.nav === "database" || ui.nav === "analysis" && !ui.taskId;
+  const literature = ui.nav === "literature" || ui.nav === "library" || ui.nav === "papers" && !currentDetailId();
+  const top = $("#workbench-top");
+  top.hidden = !experiment;
+  const title = { protocol: "新建方案", record: "创建执行", sample: "创建样品" }[ui.experimentTab || "protocol"];
+  top.innerHTML = experiment ? '<label class="experiment-search"><img src="/assets/paper/workbench/experiment-search.webp" alt=""><span class="sr-only">搜索实验</span><input type="search" data-experiment-search placeholder="搜索方案、记录、样品或位置" value="' + esc(ui.experimentQuery || "") + '"></label>' +
+    (state.display?.readOnly ? "" : '<button type="button" class="primary" data-new-experiment aria-controls="create-area" aria-expanded="' + Boolean(ui.createOpen) + '">＋ ' + title + '</button>') : "";
+  const nav = $("#workbench-section-nav");
+  nav.hidden = !experiment && !data && !literature;
+  if (nav.hidden) { nav.replaceChildren(); return; }
+  const sections = experiment
+    ? EXPERIMENT_PAGES.map(([id, title]) => ({ page: "experiments", id, title }))
+    : data ? [{ page: "analysis", title: "数据分析" }, { page: "database", title: "数据库" }]
+      : [{ page: "literature", title: "论文" }, { page: "library", title: "知识卡" }];
+  const selected = ui.nav === "experiments" ? ui.experimentTab : ui.nav === "papers" ? "literature" : ui.nav;
+  nav.setAttribute("aria-label", experiment ? "实验管理页面" : data ? "数据页面" : "文献页面");
+  nav.innerHTML = sections.map(({ page, id, title }) => {
+    const active = (id ?? page) === selected;
+    return '<a href="#/' + page + (id ? "/" + id : "") + '" data-section-nav="' + page +
+      '"' + (id ? ' data-section-id="' + id + '"' : "") + (active ? ' aria-current="page"' : "") + '>' + title + '</a>';
+  }).join("");
+}
+$("#workbench-section-nav").addEventListener("click", (event) => {
+  const target = event.target.closest("[data-section-nav]");
+  if (!target || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  activateNav(target.dataset.sectionNav, { id: target.dataset.sectionId ?? null });
+  document.querySelector("#workbench-section-nav [aria-current=page]")?.focus({ preventScroll: true });
 });
 
-// ── 顶栏课题切换器：可查找、可选、可新建；切换走未保存保护 ──
-function renderTopicSwitcherList() {
-  const q = $("#ts-search")?.value ?? "";
-  $("#ts-list").innerHTML = topicSwitcherListHtml(state, q, ui.topicId);
+$("#workbench-top").addEventListener("input", (event) => {
+  if (!event.target.matches("[data-experiment-search]")) return;
+  ui.experimentQuery = event.target.value;
+  const list = $("[data-mount=experiment-overview]");
+  if (list) refreshExperimentOverview(list, state, ui, { externalToolbar: true });
+});
+$("#workbench-top").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-new-experiment]");
+  if (!button || ui.createOpen && !allowNavigation()) return;
+  ui.createOpen = !ui.createOpen;
+  button.setAttribute("aria-expanded", String(ui.createOpen));
+  renderCreateArea();
+  if (ui.createOpen) $("#create-area").querySelector("input, select, summary")?.focus();
+});
+
+function previewTreePaper(event) {
+  const fruit = event.target.closest?.("[data-tree-title]");
+  if (!fruit) return;
+  const caption = fruit.closest(".literature-tree-panel").querySelector("[data-tree-caption]");
+  caption.querySelector("strong").textContent = fruit.dataset.treeTitle;
+  caption.querySelector("small").textContent = fruit.dataset.treeSummary;
 }
-function openTopicSwitcher() {
-  renderTopicSwitcherList();
-  const n = $("#ts-new-name"), q = $("#ts-new-q");
-  if (n) n.value = ""; if (q) q.value = "";
-  const det = $("#topic-switcher .ts-newbox");
-  if (det && !state.topics.length) det.open = true;
-  openDialog($("#topic-switcher"), state.topics.length ? "#ts-search" : "#ts-new-name");
-  $("#topic-switch-btn")?.setAttribute("aria-expanded", "true");
-}
-function closeTopicSwitcher() {
-  closeDialog($("#topic-switcher"));
-  $("#topic-switch-btn")?.setAttribute("aria-expanded", "false");
-}
-function switchTopic(id) {
-  if (id === ui.topicId) { closeTopicSwitcher(); return; }
-  if (!guardLeave()) return;
-  clearAllErrors();
-  ui.topicId = id; ui.topicPane = "overview"; ui.subqId = null;
-  ui.assetId = null; ui.paperId = null; ui.highlight = null; ui.cell = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false;
-  ui.protocolId = null; ui.executionId = null; ui.stepSel = null; ui.viewRev = null; ui.taskId = null; ui.chatId = null; ui.reportId = null;
-  ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null;
-  closeTopicSwitcher();
-  renderAll();
-}
-$("#topic-switcher").addEventListener("input", (ev) => { if (ev.target.id === "ts-search") renderTopicSwitcherList(); });$("#topic-switcher").addEventListener("click", (ev) => {
-  if (ev.target.closest("#ts-close")) { closeTopicSwitcher(); return; }
-  const pick = ev.target.closest("[data-topicpick]");
-  if (pick) { switchTopic(pick.dataset.topicpick); return; }
-  if (ev.target.id === "ts-new-create") {
-    if (!guardLeave()) return; // 有未保存内容时先确认；取消则不创建，表单内容保留
-    runBusy(ev.target, "创建课题", async () => {
-      const name = $("#ts-new-name").value.trim();
-      if (!name) { notify("mid", "课题名称不能为空"); return; }
-      const r = await api.createTopic(name, $("#ts-new-q").value);
-      const creating = ui.nav !== "topic";
-      ui.topicId = r.topicId; ui.topicPane = "overview"; ui.subqId = null;
-      if (creating) ui.nav = "topic";
-      closeTopicSwitcher();
-      setDirty(false); // 创建成功后才清 dirty
-      await refresh(); setStatus("课题已创建");
-    });
+document.addEventListener("pointerover", previewTreePaper);
+document.addEventListener("focusin", previewTreePaper);
+document.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-workbench-link], [data-open-paper], [data-open-paper-knowledge], [data-database-table]");
+  if (!action) return;
+  if (action.dataset.databaseTable) {
+    // Reuse the existing table viewer and its row-level backtrace.
+    const table = state.tables.find((item) => item.id === action.dataset.databaseTable);
+    if (table) openTableMax(table.id);
+    return;
   }
+  if (!allowNavigation()) return;
+  if (action.dataset.openPaper) {
+    activateNav("papers", { id: "manage/" + action.dataset.openPaper, guard: false });
+    return;
+  }
+  if (action.dataset.openPaperKnowledge) {
+    activateNav("knowledge", { guard: false });
+    ui.paperId = action.dataset.openPaperKnowledge;
+    renderAll();
+    return;
+  }
+  activateNav(action.dataset.workbenchLink, { guard: false });
+
+});
+$("#nav").addEventListener("click", (ev) => {
+  const b = ev.target.closest(".navitem"); if (!b || b.disabled) return;
+  if (b.dataset.nav === "chat" && ui.chatList) {
+    ui.chatList = false;
+    if (ui.nav === "chat") { renderAll(); syncRoute({ replace: true }); return; }
+  }
+  activateNav(b.dataset.nav);
+});
+// 页头「当前课题」（容器 #curtopic 常驻，用委托）
+$("#curtopic").addEventListener("change", (e) => {
+  if (e.target.id !== "topic-select") return;
+  switchTopic(e.target.value);
 });
 // 创建课题 / 子问题（中间区随渲染重建，用委托）
 document.addEventListener("click", (ev) => {
@@ -2348,125 +2413,6 @@ document.addEventListener("click", (ev) => {
     if (!ui.topicId) { setError("mid", { panel: "mid", message: "请先创建或选择课题。", detail: "", retry: null }); return; }
     await api.createSubquestion(ui.topicId, $("#subq-q").value, $("#subq-kind").value); $("#subq-q").value = ""; setDirty(false); await refresh(); setStatus("子问题已添加");
   }); return; }
-  const subqOpen = ev.target.closest(".subq-open");
-  if (subqOpen) { openSubq(subqOpen.dataset.subq); return; }
-  if (ev.target.closest("[data-subq-back]")) { backFromSubq(); return; }
-  if (ev.target.closest("[data-paper-back]")) { backToPaperManage(); return; }
-  if (ev.target.id === "pp-create") { runBusy(ev.target, "创建论文条目", async () => {
-    try {
-      const r = await api.createPaper({
-        title: $("#pp-title").value, authors: $("#pp-authors").value, year: $("#pp-year").value,
-        doi: $("#pp-doi").value, source: $("#pp-source").value, license: $("#pp-license").value,
-        topicIds: ui.topicId ? [ui.topicId] : [],
-      });
-      ui.paperId = r.paperId; ui.attId = null; ui.paperView = "manage"; await refresh(); setStatus("论文条目已创建（未解析）");
-    } catch (e) {
-      if (e.status === 409 && e.details?.existingPaperId) { showLocate(e.message, e.details.existingPaperId); return; }
-      throw e;
-    }
-  }); return; }
-  if (ev.target.id === "bib-import") { runBusy(ev.target, "导入题录", async () => {
-    const r = await api.importBibliography($("#bib-format").value, $("#bib-text").value);
-    $("#bib-text").value = "";
-    if (r.created?.length) ui.paperId = r.created[0];
-    ui.paperView = "manage";
-    await refresh();
-    setStatus(`题录导入：新建 ${r.created?.length ?? 0} 条${r.skipped?.length ? `，跳过同 DOI ${r.skipped.length} 条（已有条目可定位）` : ""}`);
-  }); return; }
-});
-
-// 方案：管理列表/详情/编辑 + 新建导入（文档级委托，跨 mid/右栏）
-document.addEventListener("click", (ev) => {
-  const readP = ev.target.closest(".proto-read");
-  if (readP) { openProtocolDetail(readP.dataset.proto); return; }
-  const prow = ev.target.closest("[data-protorow]");
-  if (prow) { openProtocolDetail(prow.dataset.protorow); return; }
-  if (ev.target.closest("[data-proto-back]")) { backToProtocolManage(); return; }
-  if (ev.target.closest("[data-proto-clear]")) { ui.protoQuery = ""; renderAll(); return; }
-  if (ev.target.closest("[data-proto-edit]")) { ui.protocolEdit = true; ui.stepSel = null; renderMiddle(); renderRight(); return; }
-  if (ev.target.id === "proto-edit-done") { if (!guardLeave()) return; ui.protocolEdit = false; ui.stepSel = null; renderMiddle(); renderRight(); return; }
-  if (ev.target.id === "proto-upload") { runJob(ev.target, "上传并解析方案", async () => {
-    if (!ui.topicId) throw new Error("请先选择/创建课题");
-    const file = $("#proto-up-file").files?.[0];
-    let assetId;
-    if (file && isBinaryDoc(file.name)) {
-      // 二进制方案原件：原件外置归档并提取正文（不产出文献卡），随后走方案解析。
-      // 同字节重传 → 后端 409 指回已有原件：复用其 id 继续解析（与文本分支同口径，不算失败）。
-      try { const up = await api.importFile(file.name, await readFileBase64(file), ui.topicId, { kind: "protocol" }); assetId = up.assetId; }
-      catch (e) { if (e.status === 409 && e.details?.existingAssetId) { assetId = e.details.existingAssetId; setStatus("原件已归档：定位已有原件，继续解析"); } else throw e; }
-      $("#proto-up-text").value = ""; if ($("#proto-up-file")) $("#proto-up-file").value = "";
-    } else {
-      let text = $("#proto-up-text").value, name = $("#proto-up-name").value;
-      if (file) { text = await readTextFile(file); if (!name) name = file.name; }
-      try { const up = await api.uploadProtocolSource(name, text, ui.topicId); assetId = up.assetId; }
-      catch (e) { if (e.status === 409 && e.details?.existingAssetId) { assetId = e.details.existingAssetId; setStatus("原件已归档：定位已有原件，继续解析"); } else throw e; }
-      $("#proto-up-text").value = ""; if ($("#proto-up-file")) $("#proto-up-file").value = "";
-    }
-    let r;
-    try { r = await api.parseProtocol(assetId, ui.topicId); }
-    catch (e) { if (e.status === 422) { await refresh(); setStatus(`原件已归档。${e.message}`); return; } throw e; }
-    const res = await pollJob(r.jobId, "方案解析");
-    ui.protocolId = res.protocolId; ui.viewRev = null; ui.protocolView = "detail"; await refreshAfterJob();
-    setStatus("方案草稿已生成（模型草稿，须人工确认）");
-  }); return; }
-  const parseAsset = ev.target.closest(".protoasset-parse");
-  if (parseAsset) { runJob(ev.target, "AI 解析方案", async () => {
-    const aid = parseAsset.closest(".protoasset").dataset.aid;
-    const r = await api.parseProtocol(aid, ui.topicId);
-    const res = await pollJob(r.jobId, "方案解析");
-    ui.protocolId = res.protocolId; ui.viewRev = null; ui.protocolView = "detail"; await refreshAfterJob();
-    setStatus("方案草稿已生成（模型草稿，须人工确认）");
-  }); return; }
-  if (ev.target.id === "proto-create") { runBusy(ev.target, "创建方案", async () => {
-    if (!ui.topicId) throw new Error("请先选择/创建课题");
-    await api.createProtocol({
-      topicId: ui.topicId, name: $("#proto-name").value, sourceKind: $("#proto-src").value,
-      purpose: $("#proto-purpose").value, criteria: $("#proto-criteria").value,
-      steps: parseStepsText($("#proto-steps").value),
-      sourceFragments: splitList($("#proto-frag").value),
-    });
-    await refresh(); setStatus("方案已创建（r1）");
-  }); return; }
-  if (ev.target.id === "proto-parse") { runJob(ev.target, "AI 重构方案", async () => {
-    if (!ui.topicId) throw new Error("请先选择/创建课题");
-    const r = await api.parseProtocol($("#parse-asset").value, ui.topicId, undefined, "reconstructed");
-    const res = await pollJob(r.jobId, "方案重构");
-    ui.protocolId = res.protocolId; ui.viewRev = null; ui.protocolView = "detail"; await refreshAfterJob();
-    setStatus("重构草稿已生成（重构：非作者原始方案，须人工确认）");
-  }); return; }
-});
-document.addEventListener("click", (ev) => {
-  const ro = ev.target.closest(".rec-exec-open");
-  if (ro) { openExecutionDetail(ro.dataset.exec); return; }
-  const exrow = ev.target.closest("[data-exrow]");
-  if (exrow) { openExecutionDetail(exrow.dataset.exrow); return; }
-  if (ev.target.closest("[data-rec-back]")) { backToRecordOverview(); return; }
-  const so = ev.target.closest("[data-smp-open]");
-  if (so) { openSampleDetail(so.dataset.smpOpen); return; }
-  const srow = ev.target.closest("[data-smprow]");
-  if (srow) { openSampleDetail(srow.dataset.smprow); return; }
-  if (ev.target.closest("[data-smp-back]")) { backToSampleOverview(); return; }
-  const po = ev.target.closest("[data-proto-open]");
-  if (po) { jumpToProtocolDetail(po.dataset.protoOpen); return; }
-  const co = ev.target.closest(".chat-open");
-  if (co) { openChatDetail(co.dataset.chat); return; }
-  const chatrow = ev.target.closest("[data-chatrow]");
-  if (chatrow) { openChatDetail(chatrow.dataset.chatrow); return; }
-  if (ev.target.closest("[data-chat-back]")) { backToChatManage(); return; }
-  if (ev.target.id === "ch-create") { runBusy(ev.target, "创建会话", async () => {
-    const r = await api.createChat({ topicId: ui.topicId, subquestionId: $("#ch-subq").value || undefined, scope: collectPicks("ch-scope") });
-    ui.chatId = r.chatId; ui.chatView = "chat"; await refresh(); setStatus("会话已创建：开始讨论");
-  }); return; }
-});
-document.addEventListener("input", (ev) => {
-  if (ev.target.id !== "proto-search") return;
-  ui.protoQuery = ev.target.value;
-  const list = $("#proto-list");
-  if (list) list.innerHTML = protocolListHtml();
-});
-document.addEventListener("change", (ev) => {
-  if (ev.target.id !== "proto-rev") return;
-  ui.viewRev = Number(ev.target.value); ui.stepSel = null; renderMiddle(); renderRight();
 });
 // 分区报错条：关闭 / 详情 / 重试
 document.addEventListener("click", (ev) => {
@@ -2479,9 +2425,38 @@ document.addEventListener("click", (ev) => {
 // 实验图（中栏）：点节点选择步骤 + 图下固定区编辑（保存追加新快照）
 document.addEventListener("click", (ev) => {
   const t = ev.target;
+  if (t.closest?.("[data-open-protocol-draft]")) {
+    const draftId = t.closest("[data-open-protocol-draft]").dataset.openProtocolDraft;
+    if (draftId) activateNav("protocol", { id: draftId });
+    return;
+  }
   const node = t.closest(".dnode");
-  if (node) { if (ui.nav === "protocol") { ui.stepSel = node.dataset.step; renderMiddle(); } return; }
-  if (t.id === "step-cancel") { ui.stepSel = null; setDirty(false); renderMiddle(); return; }
+  if (node) {
+    if (ui.nav === "protocol" && (!ui.stepEditing || guardLeave())) {
+      const scroll = node.closest(".diagram");
+      const left = scroll?.scrollLeft;
+      ui.stepSel = node.dataset.step;
+      ui.stepEditing = false;
+      renderMiddle();
+      const selected = document.querySelector(".dnode.sel");
+      if (left !== undefined && selected?.closest(".diagram")) selected.closest(".diagram").scrollLeft = left;
+      selected?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (t.closest("[data-protocol-meta]")) {
+    const editor = $("#proto-save")?.closest("details");
+    if (editor) { editor.open = true; editor.scrollIntoView({ block: "nearest" }); editor.querySelector("input")?.focus(); }
+    return;
+  }
+  if (t.closest("[data-edit-protocol-step], [data-add-protocol-step]")) {
+    if (t.closest("[data-add-protocol-step]")) ui.stepSel = "new";
+    ui.stepEditing = true;
+    renderMiddle();
+    $("#se-op")?.focus();
+    return;
+  }
+  if (t.id === "step-cancel") { ui.stepEditing = false; setDirty(false); renderMiddle(); return; }
   if (t.id === "step-add") {
     const op = ($("#newstep-op")?.value ?? "").trim();
     if (!op) { notify("mid", "新步骤操作名不能为空"); return; }
@@ -2508,7 +2483,7 @@ document.addEventListener("click", (ev) => {
       branchFrom: $("#se-fork")?.value || null, mergeInto: $("#se-merge")?.value || null,
     };
     const steps = ui.stepSel === "new" ? [...latest.steps, edited] : latest.steps.map((s) => (s.id === ui.stepSel ? { ...s, ...edited, id: s.id } : s));
-    runBusy(t, "保存步骤", async () => { await api.editProtocol(p.id, { steps, reason: $("#se-reason").value }); ui.stepSel = null; setDirty(false); await refresh(); setStatus("步骤已保存（追加新快照，旧版本不动）"); }); return;
+    runBusy(t, "保存步骤", async () => { await api.editProtocol(p.id, { steps, reason: $("#se-reason").value }); ui.stepEditing = false; setDirty(false); await refresh(); setStatus(`步骤已保存为${fmtVersion(p.revision + 1)}`); }); return;
   }
 });
 // 时长来源切换：规定/估计 → 时长输入；由量·速率计算 → 用量/速率；未知 → 两者皆隐。
@@ -2548,17 +2523,41 @@ document.addEventListener("click", (ev) => {
   // B4 步骤记录表 + 样品改名（记录页）
   const stepBtn = t.closest(".steptbl-save");
   if (stepBtn) {
-    const row = stepBtn.closest("tr"); const sid = row.dataset.step; const opText = row.dataset.op || "步骤";
-    const amount = row.querySelector('[data-f="amount"]').value.trim();
-    const durRaw = row.querySelector('[data-f="dur"]').value.trim();
-    const incident = row.querySelector('[data-f="incident"]').checked;
-    const targetEls = [...row.querySelectorAll('[data-f="target"]:checked')];
-    const targetOps = targetEls.map((el) => el.dataset.op).filter(Boolean);
+    const row = stepBtn.closest("[data-step]"); const sid = row.dataset.step; const opText = row.dataset.op || "步骤";
+    const execId = ui.executionId;
+    if (!execId || ui.busy) return;
+    const m = (ui.stepDrafts[execId] ??= {});
+    const form = readStepForm(row);
+    const draft = (m[sid] ??= { ...form, form });
+    const errEl = row.querySelector(".rowerr");
+    const refNames = new Map([...row.querySelectorAll('[data-f="target"]')].map((x) => [x.value, x.dataset.op]));
+    const targetOps = form.targets.map((id) => refNames.get(id)).filter(Boolean);
+    const explain = form.deviation.trim();
+    if (form.incident && !explain && !targetOps.length) {
+      errEl.hidden = false;
+      errEl.textContent = "请填写意外说明或选择受影响步骤。";
+      return;
+    }
+    errEl.hidden = true;
+    const key = draft.attemptKey ??= (crypto.randomUUID?.() ?? `${Date.now()}:${Math.random()}`);
+    const dur = form.dur.trim(), amount = form.amount.trim();
+    const events = [{ kind: "step", stepId: sid, text: opText, dedupeKey: `${key}:step`,
+      actual: { ...(amount ? { amount } : {}), ...(dur !== "" ? { durationMin: Number(dur) } : {}) } }];
+    if (form.incident) {
+      const targets = targetOps.length ? "影响步骤 " + targetOps.join("、") : "";
+      events.push({ kind: "deviation", stepId: sid, text: [explain, targets].filter(Boolean).join(" · "), dedupeKey: `${key}:deviation` });
+    }
     runBusy(stepBtn, "记录步骤", async () => {
-      await api.appendEvent(ui.executionId, { kind: "step", stepId: sid, text: opText, actual: { ...(amount ? { amount } : {}), ...(durRaw !== "" ? { durationMin: Number(durRaw) } : {}) } });
-if (incident && targetOps.length) await api.appendEvent(ui.executionId, { kind: "deviation", stepId: sid, text: `意外：影响到${targetOps.map((o) => `「${o}」`).join("")}` });
-      setDirty(false); await refresh(); setStatus("步骤已记录（实际值入本次执行，不改源方案）");
-    }); return;
+      await api.appendEvents(execId, events);
+      if (m[sid] === draft) delete m[sid];
+      if (!Object.keys(m).length) delete ui.stepDrafts[execId];
+      setDirty(Boolean(ui.stepDrafts[ui.executionId]));
+      const pane = row.closest(".pane");
+      const scroll = pane.scrollTop;
+      await refresh();
+      if (ui.nav === "record" && ui.executionId === execId) { pane.scrollTop = scroll; setStatus("步骤已记录"); }
+    });
+    return;
   }
   const smpRename = t.closest(".smp-rename");
   if (smpRename) {
@@ -2568,7 +2567,7 @@ if (incident && targetOps.length) await api.appendEvent(ui.executionId, { kind: 
 });
 const dialogFocusReturns = new WeakMap();
 const dialogMotionIds = new WeakMap();
-const DIALOG_SELECTORS = ["#ai-drawer", "#drawer", "#navdrawer", "#topic-switcher"];
+const DIALOG_SELECTORS = ["#drawer", "#navdrawer"];
 const isDialogOpen = (el) => Boolean(el && !el.hidden && !el.dataset.closing);
 function syncDialogScrim() {
   const scrim = $("#dialog-scrim");
@@ -2639,15 +2638,13 @@ function closeDialog(el) {
   ], { duration: 180, easing: "ease-in" }).finished.then(finish).catch(() => {});
 }
 $("#dialog-scrim").addEventListener("click", () => {
-  if (isDialogOpen($("#ai-drawer"))) closeAiDrawer();
-  else if (isDialogOpen($("#drawer"))) closeDialog($("#drawer"));
-  else if (isDialogOpen($("#topic-switcher"))) closeTopicSwitcher();
+  if (isDialogOpen($("#drawer"))) closeDialog($("#drawer"));
   else if (isDialogOpen($("#navdrawer"))) closeNavDrawer();
 });
 const DIALOG_FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Tab") return;
-  const dialog = [...document.querySelectorAll("#ai-drawer:not([hidden]):not([data-closing]), #drawer:not([hidden]):not([data-closing]), #topic-switcher:not([hidden]):not([data-closing]), #navdrawer:not([hidden]):not([data-closing])")].at(-1);
+  const dialog = [...document.querySelectorAll("#drawer:not([hidden]):not([data-closing]), #navdrawer:not([hidden]):not([data-closing]), #table-max")].at(-1);
   if (!dialog) return;
   const items = [...dialog.querySelectorAll(DIALOG_FOCUSABLE)].filter((el) => el.getClientRects().length);
   if (!items.length) { ev.preventDefault(); dialog.focus(); return; }
@@ -2670,73 +2667,74 @@ $("#spine-menu").addEventListener("click", () => { if (!isDialogOpen($("#navdraw
 $("#navrail").addEventListener("click", (ev) => { if (ev.target.closest(".navitem")) openNavDrawer(); });
 $("#navdrawer").addEventListener("click", (ev) => {
   if (ev.target.id === "nd-close" || ev.target.closest("[data-close-navdrawer]")) { closeNavDrawer(); return; }
-  if (ev.target.closest("[data-open-ai]")) { closeNavDrawer(); openAiDrawer(); return; }
+  if (ev.target.closest("[data-open-settings]")) { closeNavDrawer(); return; }
   const b = ev.target.closest(".nd-item"); if (!b) return;
   closeNavDrawer();
   activateNav(b.dataset.nav);
 });
 
 $("#material-list").addEventListener("click", (ev) => {
-  const el = ev.target.closest(".material"); if (!el) return;
-  if (el.dataset.topicpick) {
-    if (el.dataset.topicpick === ui.topicId) return;
-    if (!guardLeave()) return;
-    clearAllErrors();
-    ui.topicId = el.dataset.topicpick; ui.assetId = null; ui.highlight = null; ui.groupSel.clear(); ui.batch = null;
-    ui.protocolId = null; ui.executionId = null; ui.stepSel = null; ui.viewRev = null; ui.taskId = null; ui.chatId = null; ui.reportId = null;
-    ui.recordView = "overview"; ui.sampleView = "overview"; ui.sampleId = null;
-    ui.topicPane = "overview"; ui.subqId = null;
-    renderAll(); return;
+  const el = ev.target.closest(".material");
+  if (!el) return;
+  if (el.dataset.topicpick) { switchTopic(el.dataset.topicpick); return; }
+  const id = el.dataset.paperid ?? el.dataset.pid ?? el.dataset.eid ?? el.dataset.atid ?? el.dataset.cid;
+  if (id) activateNav(ui.nav, { id });
+});
+$("#mid-content").addEventListener("input", (ev) => {
+  if (ev.target.id !== "manage-search") return;
+  const query = ev.target.value;
+  ui.manageQueries[`${ui.topicId}:${ui.nav}`] = query;
+  $("#manage-rows").innerHTML = managementRows(state, ui, query);
+  saveUi();
+});
+$("#mid-content").addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!form.matches("[data-site-ai-demo]") || !displayMode || !DISPLAY_CFG?.siteAi) return;
+  event.preventDefault();
+  const button = form.querySelector("button");
+  if (button.disabled) return;
+  const status = form.querySelector("[data-site-ai-status]");
+  const answer = form.querySelector("[data-site-ai-answer]");
+  const questionId = form.querySelector("select").value;
+  answer.hidden = true;
+  status.textContent = "正在读取公开样本并生成回答…";
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  window.dispatchEvent(new CustomEvent("locus-site-ai-work", { detail: 1 }));
+  try {
+    const response = await fetch("/functions/v1/app/site-ai/demo", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ questionId }), signal: AbortSignal.timeout(32000),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || typeof result.content !== "string") {
+      status.textContent = result.error || "暂时无法生成回答。可继续查看已保存的对话。";
+      return;
+    }
+    status.textContent = result.cached ? "这条问题的近期模型回答" : "模型刚生成的回答";
+    answer.textContent = result.content;
+    answer.hidden = false;
+  } catch {
+    status.textContent = "模型暂时未响应。可重试或继续查看已保存的对话。";
+  } finally {
+    window.dispatchEvent(new CustomEvent("locus-site-ai-work", { detail: -1 }));
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
   }
-  if (el.dataset.paperid) {
-    if (el.dataset.paperid === ui.paperId) return;
-    if (!guardLeave()) return;
-    ui.paperId = el.dataset.paperid; ui.attId = null; ui.assetId = null; ui.highlight = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false; renderAll(); return;
-  }
-  if (el.dataset.pid) {
-    if (el.dataset.pid === ui.protocolId) return;
-    if (!guardLeave()) return;
-    ui.protocolId = el.dataset.pid; ui.stepSel = null; ui.viewRev = null; ui.highlight = null; renderAll(); return;
-  }
-  if (el.dataset.eid) {
-    if (el.dataset.eid === ui.executionId) return;
-    if (!guardLeave()) return;
-    ui.executionId = el.dataset.eid; ui.editEventId = null; ui.pauseSuggest = null; ui.prepExtra = 0; ui.assetId = null; ui.sampleView = "overview"; ui.sampleId = null; renderAll(); return;
-  }
-  if (el.dataset.atid) {
-    if (el.dataset.atid === ui.taskId) return;
-    if (!guardLeave()) return;
-    ui.taskId = el.dataset.atid; ui.reportId = null; renderAll(); return;
-  }
-  if (el.dataset.cid) {
-    if (el.dataset.cid === ui.chatId) return;
-    if (!guardLeave()) return;
-    ui.chatId = el.dataset.cid; renderAll(); return;
-  }
-  if (el.dataset.id === ui.assetId) return;
-  if (!guardLeave()) return;
-  ui.assetId = el.dataset.id; ui.highlight = null; ui.cell = null; ui.tableId = null; ui.groupSel.clear(); ui.batch = null; ui.ack = false; renderAll();
 });
 $("#mid-content").addEventListener("click", async (ev) => {
-  const readBtn = ev.target.closest(".paper-read");
-  if (readBtn) { if (!readBtn.disabled) openPaperRead(readBtn.dataset.paper); return; }
-  if (ev.target.closest("[data-paper-clear]")) { ui.paperQuery = ""; ui.paperFilter = "all"; renderAll(); return; }
-  const prow = ev.target.closest("[data-paperrow]");
-  if (prow) { const id = prow.dataset.paperrow; if (id !== ui.paperId) { ui.paperId = id; ui.attId = null; renderAll(); } return; }
   if (ev.target.classList.contains("tbl-open")) { openTableMax(ev.target.dataset.tid); return; }
-  if (ev.target.id === "chat-send") {
+  if (ev.target.id === "chat-send" && !displayMode) {
     const c = currentChat(); if (!c) return;
-    const text = ($("#chat-text")?.value ?? chatDrafts.get(c.id) ?? "").trim();
-    if (!text) { setStatus("请输入讨论内容"); return; }
-    const wasAtBottom = isNearBottomMid();
+    const text = $("#chat-text").value.trim();
+    if (!text) { $("#chat-send-feedback").textContent = "请输入讨论内容。"; return; }
     await runJob(ev.target, "上下文讨论", async () => {
       const r = await api.sendChat(c.id, text);
-      chatDrafts.delete(c.id);
+      if (ui.chatDrafts?.[c.id]?.trim() === text) delete ui.chatDrafts[c.id];
+      ui.chatStickBottom = c.id;
       setDirty(false);
       await refresh();
       await pollJob(r.jobId, "上下文讨论");
-      chatScrollBottomPending = wasAtBottom; // 本来在底部才滚到最新
-      ui.chatNew = !wasAtBottom;             // 上翻时用「有新消息」提示，不强拉
       await refreshAfterJob(); setStatus("讨论完成（建议采纳见右栏）");
     }); return;
   }
@@ -2757,40 +2755,6 @@ $("#mid-content").addEventListener("click", async (ev) => {
     }); return;
   }
 });
-$("#mid-content").addEventListener("input", (ev) => {
-  if (ev.target.id === "chat-text") {
-    const c = currentChat(); if (!c) return;
-    chatDrafts.set(c.id, ev.target.value);
-    setDirty(ev.target.value.trim() !== ""); // 非空草稿计入未保存保护
-    return;
-  }
-  if (ev.target.id !== "paper-search") return;
-  ui.paperQuery = ev.target.value;
-  const list = $("#paper-list");
-  if (list) list.innerHTML = paperListHtml();
-});
-const sendMidScroller = midScroller();
-sendMidScroller?.addEventListener("scroll", () => {
-  if (!ui.chatNew) return;
-  if (isNearBottomMid()) { ui.chatNew = false; const b = $("#chat-jump"); if (b) b.hidden = true; }
-});
-document.addEventListener("click", (ev) => {
-  const b = ev.target.closest("#chat-jump");
-  if (!b) return;
-  const m = midScroller();
-  if (m) m.scrollTop = m.scrollHeight;
-  ui.chatNew = false; b.hidden = true;
-});
-$("#mid-content").addEventListener("change", (ev) => {
-  if (ev.target.id !== "paper-filter") return;
-  ui.paperFilter = ev.target.value;
-  const list = $("#paper-list");
-  if (list) list.innerHTML = paperListHtml();
-});
-document.addEventListener("change", (ev) => {
-  if (ev.target.id !== "read-att") return;
-  ui.attId = ev.target.value; ui.highlight = null; renderMiddle();
-});
 $("#right-content").addEventListener("change", async (ev) => {
   if (ev.target.classList.contains("paper-topic")) {
     const p = currentPaper(); const checkbox = ev.target; const desired = checkbox.checked;
@@ -2801,7 +2765,7 @@ $("#right-content").addEventListener("change", async (ev) => {
     if (!ok) checkbox.checked = !desired;
     return;
   }
-  if (ev.target.id === "proto-rev") { ui.viewRev = Number(ev.target.value); ui.stepSel = null; renderMiddle(); renderRight(); }
+  if (ev.target.id === "proto-rev") { ui.viewRev = Number(ev.target.value); ui.stepSel = null; ui.stepEditing = false; renderMiddle(); renderRight(); }
   if (ev.target.id === "meas-sample") {
     const s = state.samples.find((x) => x.id === ev.target.value);
     $("#meas-srev").innerHTML = (s?.states ?? []).map((st) => `<option value="${st.revision}">状态 ${fmtVersion(st.revision)}</option>`).join("");
@@ -2817,12 +2781,27 @@ $("#right-content").addEventListener("input", (ev) => { if (ev.target.closest(".
 function trackMidDirty(ev) {
   const el = ev.target;
   if (!el.closest?.("#mid-content")) return;
-  if (el.matches(".kz-note, .kz-imp, #kz-paper, #proto-rev, #chat-text")) return; // 聊天草稿单独管理 dirty
-  if (el.closest(".lit-manage-head") || el.id === "paper-search" || el.id === "paper-filter") return; // 搜索/筛选/创建表单不算未保存编辑
+  if (el.matches(".kz-note, .kz-imp, #kz-paper, #proto-rev, #workbench-task, #manage-search, [data-experiment-search], [data-record-instrument], [data-record-instrument-row], #kz-queue-search, #kz-queue-sort, [data-kz-compare], #library-search, #library-paper, #chat-text") || el.closest(".steptbl")) return;
   if (el.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]), textarea, select')) setDirty(true);
 }
 document.addEventListener("input", trackMidDirty);
 document.addEventListener("change", trackMidDirty);
+// R03：行草稿按 (执行ID, 步骤ID) 存放，refresh 不丢；未保存标记由草稿驱动。
+function captureStepDraft(ev) {
+  const row = ev.target.closest?.(".steptbl [data-step]");
+  if (!ev.target.dataset?.f || !row || !ui.executionId) return;
+  const m = (ui.stepDrafts[ui.executionId] ??= {});
+  const form = readStepForm(row);
+  if (JSON.stringify(form) !== JSON.stringify(m[row.dataset.step]?.form)) m[row.dataset.step] = { ...form, form };
+  setDirty(true);
+}
+function readStepForm(row) {
+  const field = (name) => row.querySelector(`[data-f="${name}"]`);
+  return { amount: field("amount").value, dur: field("dur").value, incident: field("incident").checked,
+    deviation: field("deviation").value, targets: [...row.querySelectorAll('[data-f="target"]:checked')].map((x) => x.value) };
+}
+document.addEventListener("input", captureStepDraft);
+document.addEventListener("change", captureStepDraft);
 $("#right-content").addEventListener("click", async (ev) => {
   const item = ev.target.closest(".item");
   const val = (f) => item?.querySelector(`[data-field="${f}"]`)?.value ?? "";
@@ -2856,9 +2835,16 @@ $("#right-content").addEventListener("click", async (ev) => {
         const file = $("#att-file").files?.[0];
         if (file && isBinaryDoc(file.name)) {
           // 二进制文档：原件外置归档 → 解析成 draft 卡 → 建论文正文附件（一次到底）。
-          const r = await api.importFile(file.name, await readFileBase64(file), ui.topicId || undefined, { kind: "literature", paperId: p.id });
+          const r = await api.importFile(file.name, await readFileBase64(file), ui.topicId || undefined, { kind: "literature", paperId: p.id, role: $("#att-role").value, version: $("#att-version").value });
           $("#att-text").value = ""; if ($("#att-file")) $("#att-file").value = "";
-          await refresh(); setStatus(`附件已归档并解析：${parseStatusText(r.parse)}（文献卡 ${r.created.cards} 张）${r.originalId ? "，原件可回取" : ""}`);
+          if (r.attachmentId) ui.attId = r.attachmentId;
+          clearFile($("#att-file"));
+          setDirty(false);
+          await refresh();
+          const message = "附件已归档 · " + parseStatusText(r.parse);
+          setStatus(message);
+          const feedback = $("#att-add")?.nextElementSibling;
+          if (feedback) feedback.textContent = message;
           return;
         }
         let text = $("#att-text").value, name = file?.name ?? "";
@@ -2867,6 +2853,7 @@ $("#right-content").addEventListener("click", async (ev) => {
         try {
           const r = await api.addPaperAttachment(p.id, { name, text, role: $("#att-role").value, version: $("#att-version").value });
           ui.attId = r.attachmentId; $("#att-text").value = ""; if ($("#att-file")) $("#att-file").value = "";
+          setDirty(false);
           await refresh(); setStatus("附件已归档（未触发解析）");
         } catch (e) {
           if (e.status === 409) { showLocate(e.message, e.details?.existingPaperId ?? p.id); return; }
@@ -2975,7 +2962,7 @@ $("#right-content").addEventListener("click", async (ev) => {
       const t = state.templates.find((x) => x.id === tid);
       await runBusy(ev.target, "按模板开始执行", async () => {
         const r = await api.startExecution({ topicId: ui.topicId || currentProtocol().topicId, protocolId: t.protocolId, protocolRevision: t.protocolRevision, templateId: tid });
-        ui.executionId = r.executionId; ui.nav = "record"; ui.prepExtra = 0; setDirty(false); await refresh(); setStatus("执行已创建：进入准备稿（固定模板所指方案版本）");
+        ui.executionId = r.executionId; ui.nav = "record"; ui.prepExtra = 0; setDirty(false); await refresh(); syncRoute(); setStatus("执行已创建：进入准备稿（固定模板所指方案版本）");
       }); return;
     }
     if (ev.target.id === "tmpl-create") {
@@ -3013,22 +3000,6 @@ $("#right-content").addEventListener("click", async (ev) => {
         const r = await api.saveExecutionAsProtocol(ui.executionId, $("#saveas-name").value);
         ui.protocolId = r.protocolId; ui.nav = "protocol"; ui.viewRev = null; setDirty(false); await refresh();
         setStatus("已另存为新方案 r1（源方案未改动）");
-      }); return;
-    }
-    if (ev.target.id === "exec-assist") {
-      await runBusy(ev.target, "AI 暂停建议", async () => {
-        ui.pauseSuggest = await api.pauseAssist(ui.executionId);
-        renderRight(); setStatus("AI 建议已给出（仅建议，是否采纳由人决定）");
-      }); return;
-    }
-    if (ev.target.id === "exec-pause") {
-      await runBusy(ev.target, "暂停执行", async () => {
-        await api.pauseExecution(ui.executionId, {
-          reason: $("#pause-reason").value,
-          risks: ui.pauseSuggest?.risks ?? [], resumeChecks: ui.pauseSuggest?.resumeChecks ?? [],
-          aiSuggested: !!ui.pauseSuggest,
-        });
-        ui.pauseSuggest = null; setDirty(false); await refresh(); setStatus("已暂停（状态与风险已记录）");
       }); return;
     }
     if (ev.target.id === "exec-resume") {
@@ -3116,8 +3087,9 @@ function lineOf(t, ri) {
   return (lines[ri + 1] ?? "").trim() || null;
 }
 const splitList = (s) => String(s ?? "").split(/[,，]/).map((x) => x.trim()).filter(Boolean);
-$("#tools-area").addEventListener("click", (ev) => {
+document.addEventListener("click", (ev) => {
   const t = ev.target;
+  if (!t.closest?.("#tools-area, #create-area #smp-create")) return;
   const imgEl = t.closest?.(".material[data-aid]");
   if (imgEl) {
     if (!guardLeave()) return;
@@ -3126,13 +3098,16 @@ $("#tools-area").addEventListener("click", (ev) => {
   if (t.id === "smp-create") {
     runBusy(t, "创建样品", async () => {
       if (!ui.topicId) throw new Error("请先选择/创建课题");
-      await api.createSample({
-        topicId: ui.topicId, executionId: ui.executionId || undefined,
+      const executionId = $("#smp-execution")?.value;
+      if (!executionId) throw new Error("请先选择样品的来源执行。");
+      const result = await api.createSample({
+        topicId: ui.topicId, executionId,
         shortName: $("#smp-short").value, displayName: $("#smp-display").value,
-        amount: { value: $("#smp-value").value, unit: $("#smp-unit").value, estimated: $("#smp-est").checked },
-        handling: $("#smp-handling").value, use: $("#smp-use").value,
+        amount: { value: $("#smp-value").value || "未记录", unit: $("#smp-unit").value, estimated: $("#smp-est").checked },
+        handling: $("#smp-handling").value, use: $("#smp-use").value, location: $("#smp-location").value, storageConditions: $("#smp-storage").value,
+        occurredAt: $("#smp-time").value ? new Date($("#smp-time").value).toISOString() : undefined,
       });
-      await refresh(); setStatus("样品已创建（短号唯一，状态追加式）");
+      ui.createOpen = false; setDirty(false); await refresh(); activateNav("sample", { id: result.sampleId }); setStatus("样品已创建");
     }); return;
   }
   if (t.classList.contains("smp-rename")) {
@@ -3148,7 +3123,7 @@ $("#tools-area").addEventListener("click", (ev) => {
     runBusy(t, "追加样品状态", async () => {
       await api.addSampleState(item.dataset.id, {
         amount: { value: v("stValue"), unit: v("stUnit"), estimated: item.querySelector('[data-field="stEst"]').checked },
-        handling: v("stHandling"), use: v("stUse"), note: v("stNote"),
+        handling: v("stHandling"), use: v("stUse"), note: v("stNote"), location: v("stLocation"),
       });
       await refresh(); setStatus("样品状态已追加（历史不改写）");
     }); return;
@@ -3200,50 +3175,40 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
   let closed = false;
   if (isDialogOpen($("#drawer"))) { closeDialog($("#drawer")); closed = true; }
-  if (isDialogOpen($("#ai-drawer"))) { closeAiDrawer(); closed = true; }
-  if (isDialogOpen($("#topic-switcher"))) { closeTopicSwitcher(); closed = true; }
   if (isDialogOpen($("#navdrawer"))) { closeNavDrawer(); closed = true; }
-  const tm = $("#table-max"); if (tm) { tm.remove(); closed = true; }
+  if ($("#table-max")) { closeTableMax(); closed = true; }
   if (closed) e.preventDefault();
 });
 window.addEventListener("beforeunload", (e) => { if (ui.dirty) { e.preventDefault(); e.returnValue = ""; } });
 
-let aiStatus = null;
-function openAiDrawer() {
-  openDialog($("#ai-drawer"), "#ai-base");
-  $("#ai-chip").setAttribute("aria-expanded", "true");
-  if (aiStatus && !$("#ai-msg").textContent) {
-    $("#ai-msg").textContent = aiStatus.configured
-      ? `当前已配置 · ${aiStatus.model}（修改后需重新保存）`
-      : "未配置：填写地址、模型与 Key 后保存；配置保存在本机数据目录，不入库。";
-  }
-}
-function closeAiDrawer() {
-  closeDialog($("#ai-drawer"));
-  $("#ai-chip").setAttribute("aria-expanded", "false");
-}
-$("#ai-chip").addEventListener("click", () => { if (!isDialogOpen($("#ai-drawer"))) openAiDrawer(); else closeAiDrawer(); });
-$("#ai-close").addEventListener("click", closeAiDrawer);
-document.addEventListener("click", (ev) => { if (ev.target.closest("[data-open-ai]")) openAiDrawer(); });
-
 async function refreshAiState() {
-  const s = await api.aiStatus();
-  aiStatus = s;
-  const chip = $("#ai-chip"), txt = $("#ai-chip-text");
-  txt.textContent = s.configured ? `AI · ${s.model}` : "AI 未配置";
-  chip.dataset.state = s.configured ? "ready" : "off";
-  chip.title = s.configured ? `AI 已配置 · ${s.model}（点击管理）` : "AI 未配置（点击配置）";
-  $("#ai-state").textContent = s.configured ? `已配置 · ${s.model}` : "未配置";
-  const st2 = $("#ai-state-2");
-  if (st2) st2.textContent = s.configured ? `已配置 · ${s.model} @ ${s.baseUrl}` : "未配置：填写接口地址 / 模型 / Key 后保存。";
-  if (s.configured) {
-    if (!$("#ai-base").value) $("#ai-base").value = s.baseUrl;
-    if (!$("#ai-model").value) $("#ai-model").value = s.model;
-    if (!$("#ai-timeout").value && s.timeoutMs) $("#ai-timeout").value = Math.round(s.timeoutMs / 1000);
+  if (DISPLAY_CFG && !exerciseStarted) {
+    window.__LOCUS_MODEL_STATUS__ = "展示版可查阅已保存的结果。";
+    window.LocusSettings?.refresh();
+    if (DISPLAY_CFG.siteAi) {
+      const response = await fetch("/functions/v1/app/site-ai/status", { signal: AbortSignal.timeout(4000) });
+      const data = response.ok ? await response.json() : {};
+      window.__LOCUS_MODEL_STATUS__ = data.configured
+        ? "公开样本提问由站点模型回答。"
+        : "站点模型暂未启用，可查看预存对话。";
+      window.LocusSettings?.refresh();
+    }
+    return;
+  }
+  const config = await api.aiStatus();
+  const text = config.configured ? `已配置 · ${config.model}` : "模型未配置";
+  window.__LOCUS_MODEL_STATUS__ = text;
+  window.LocusSettings?.refresh();
+  const panel = $("#ai-state-2");
+  if (!panel) return;
+  panel.textContent = config.configured ? text : "填写接口地址、模型和 API Key。";
+  if (config.configured) {
+    if (!$("#ai-base").value) $("#ai-base").value = config.baseUrl;
+    if (!$("#ai-model").value) $("#ai-model").value = config.model;
+    if (!$("#ai-timeout").value && config.timeoutMs) $("#ai-timeout").value = Math.round(config.timeoutMs / 1000);
   }
 }
-$("#ai-open").addEventListener("click", () => { openAiDrawer(); refreshAiState().catch(() => {}); });
-$("#ai-save").addEventListener("click", async (ev) => {
+$("#ai-save")?.addEventListener("click", async (ev) => {
   const btn = ev.target, old = btn.textContent;
   btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "处理中…"; $("#ai-msg").textContent = "";
   try {
@@ -3257,8 +3222,20 @@ $("#ai-save").addEventListener("click", async (ev) => {
   } catch (e) { const h = humanError(e); $("#ai-msg").textContent = `保存失败：${h.message}`; }
   finally { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = old; }
 });
-$("#ai-clear").addEventListener("click", (ev) => runBusy(ev.target, "清除模型配置", async () => { await api.clearAiConfig(); $("#ai-models-list").hidden = true; await refreshAiState(); setStatus("模型配置已清除"); }));
-$("#ai-test").addEventListener("click", (ev) => {
+$("#ai-clear")?.addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  try {
+    await api.clearAiConfig();
+    $("#ai-models-list").hidden = true;
+    for (const id of ["ai-base", "ai-model", "ai-key", "ai-timeout"]) $("#" + id).value = "";
+    await refreshAiState();
+    $("#ai-msg").textContent = "配置已清除。";
+  } catch (e) {
+    $("#ai-msg").textContent = "清除失败：" + humanError(e).message;
+  } finally { btn.disabled = false; }
+});
+$("#ai-test")?.addEventListener("click", (ev) => {
   const btn = ev.target, old = btn.textContent;
   btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "测试中…"; $("#ai-msg").textContent = "";
   api.aiTest()
@@ -3266,7 +3243,7 @@ $("#ai-test").addEventListener("click", (ev) => {
     .catch((e) => { $("#ai-msg").textContent = "测试失败：" + (e.status === 400 ? "未配置（先保存再测）" : String(e.message ?? e)); })
     .finally(() => { btn.disabled = false; btn.removeAttribute("aria-busy"); btn.textContent = old; });
 });
-$("#ai-models").addEventListener("click", (ev) => {
+$("#ai-models")?.addEventListener("click", (ev) => {
   const btn = ev.target, old = btn.textContent;
   const box = $("#ai-models-list");
   btn.disabled = true; btn.textContent = "检测中…"; $("#ai-msg").textContent = "";
@@ -3282,7 +3259,7 @@ $("#ai-models").addEventListener("click", (ev) => {
     .finally(() => { btn.disabled = false; btn.textContent = old; });
 });
 // 点选可用模型 → 填入模型名输入框（不自动保存）。
-$("#ai-models-list").addEventListener("click", (ev) => {
+$("#ai-models-list")?.addEventListener("click", (ev) => {
   const b = ev.target.closest(".moption");
   if (!b) return;
   $("#ai-model").value = b.dataset.model;
@@ -3291,27 +3268,191 @@ $("#ai-models-list").addEventListener("click", (ev) => {
 
 // 领域知识积累 / 数据处理与分析 两页的渲染与事件（拆分到 lib/pages/*，行为不变）。
 bindKnowledge({
-  getState: () => state, ui, api, $, $$, refresh, refreshAfterJob, renderAll, renderShell, renderMiddle, renderRight, navigate: activateNav,
-  setStatus, setError, setDirty, humanError, runBusy, runJob, notify, pollJob, noteChangeHits, clearAllErrors,
-});
-bindAnalysis({
+  openReview: (id) => activateNav("knowledge", { id }), saveUi, renderCreateArea,
+  syncState: async () => { state = await api.getState(); },
   getState: () => state, ui, api, $, $$, refresh, refreshAfterJob, renderAll, renderShell, renderMiddle, renderRight,
   setStatus, setError, setDirty, humanError, runBusy, runJob, notify, pollJob, noteChangeHits, clearAllErrors,
-  loadAnalysisMap, invalidateAnalysisMap,
+});
+function updateLibraryRows() {
+  const list = $("#library-evidence-list");
+  if (list) list.innerHTML = libraryResultsHtml(state, ui, libraryRows(state, ui.topicId));
+}
+document.addEventListener("input", (ev) => {
+  if (ev.target.id === "library-search") { ui.libraryQuery = ev.target.value; updateLibraryRows(); }
+  if (ev.target.id === "chat-text" && currentChat()) (ui.chatDrafts ??= {})[ui.chatId] = ev.target.value;
+});
+document.addEventListener("change", (ev) => {
+  if (ev.target.id === "library-paper") {
+    ui.libraryPaper = ev.target.value;
+    $$("[data-literature-fruit]").forEach((fruit) => fruit.setAttribute("aria-pressed", String(fruit.dataset.literatureFruit === ui.libraryPaper)));
+    $(".app").classList.add("mode-workbench-landing");
+    renderSectionNavigation();
+    updateLibraryRows(); renderRight();
+  }
+});
+document.addEventListener("toggle", (ev) => {
+  const id = ev.target.dataset?.analysisContext;
+  if (id && ev.target.isConnected) ui.openAnalysisMap = ev.target.open ? id : null;
+}, true);
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.id === "chat-text" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault(); $("#chat-send")?.click();
+  }
+});
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest?.("button, a[data-record-samples]");
+  if (!b) return;
+  if (ui.nav === "protocol" && b.dataset.showProtocol) {
+    const p = currentProtocol(), demo = p && showcaseProtocol(p);
+    if (demo) {
+      ui.viewRev = b.dataset.showProtocol === "changed" ? demo.revision.revision : p.revision;
+      renderMiddle(); renderRight();
+      $(".locus-impact button")?.focus({ preventScroll: true });
+    }
+  }
+  if (ui.nav === "library" && b.dataset.libraryPick) {
+    const card = libraryRows(state, ui.topicId).find((row) => row.key === b.dataset.libraryPick);
+    if (card) workbenchDialog("知识卡 · 查阅", libraryDetailsHtml(card));
+    return;
+  }
+  if (ui.nav === "library" && b.dataset.libraryTopic) {
+    switchTopic(b.dataset.libraryTopic);
+    activateNav("library");
+    return;
+  }
+  if (["literature", "library"].includes(ui.nav) && b.hasAttribute("data-tree-page")) {
+    ui.libraryTreePage = Number(b.dataset.treePage);
+    renderMiddle(); return;
+  }
+  if (ui.nav === "library" && b.dataset.literatureCategory) {
+    const kind = b.dataset.literatureCategory;
+    ui.libraryCategory = ui.libraryCategory === kind ? "" : kind;
+    $$("[data-literature-category]").forEach((fruit) =>
+      fruit.setAttribute("aria-pressed", String(fruit.dataset.literatureCategory === ui.libraryCategory)));
+    previewTreePaper(ev);
+    updateLibraryRows();
+    if (ui.libraryCategory) $("#library-evidence-list [data-category-match=true]")?.scrollIntoView({ block: "nearest" });
+  }
+  if (ui.nav === "chat" && b.hasAttribute("data-new-chat")) {
+    openChatContext();
+    return;
+  }
+  if (ui.nav === "chat" && b.hasAttribute("data-chat-list")) {
+    ui.chatList = true; activateNav("chat");
+  }
+  if (ui.nav === "chat" && b.hasAttribute("data-chat-context")) {
+    openChatContext(currentChat());
+  }
+  if (ui.nav === "chat" && b.hasAttribute("data-chat-cite")) {
+    ui.chatCite = { id: b.dataset.mid, index: Number(b.dataset.chatCite) };
+    renderRight();
+    if (innerWidth < 920) $("#right-title").scrollIntoView({ block: "start" });
+  }
+  if (ui.nav === "chat" && b.hasAttribute("data-chat-close")) {
+    ui.chatCite = null; ui.chatScopeOpen = false; renderRight();
+    const button = $("[data-chat-context]");
+    button?.setAttribute("aria-pressed", "false"); button?.focus({ preventScroll: true });
+  }
+  if (b.dataset.scanPage) {
+    const page = Number(b.parentElement.querySelector("input").value);
+    void runBusy(b, "识别扫描页", async () => {
+      const result = await api.scanPage(b.dataset.scanPage, page);
+      if (result.attachmentId) ui.attId = result.attachmentId;
+      setDirty(false);
+      await refresh();
+      setStatus("扫描页转录已归档，可打开 PDF 原页核对。");
+    });
+    return;
+  }
+  if (b.hasAttribute("data-record-sample-back")) { ui.recordSampleFocus = null; renderRight(); return; }
+  if (b.hasAttribute("data-record-details")) {
+    ui.recordDetails = ui.recordDetails === ui.executionId ? null : ui.executionId;
+    renderRight();
+    $("[data-record-details]")?.focus({ preventScroll: true });
+    return;
+  }
+  if (b.hasAttribute("data-record-samples")) {
+    if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    activateNav("experiments", { id: "sample" });
+    return;
+  }
+  if (b.hasAttribute("data-execution-table-upload")) {
+    if (!ui.createOpen) ui.createOpen = true;
+    renderCreateArea();
+    const picker = $("#data-file");
+    if (picker) {
+      picker.closest("details").open = true;
+      picker.closest("[data-file-picker]").scrollIntoView({ block: "nearest" });
+      picker.focus();
+    }
+    return;
+  }
+  if (b.hasAttribute("data-kernel-row")) openTableMax(b.dataset.tableId, Number(b.dataset.kernelRow));
+  if (b.matches("#workbench-dialog .tbl-open")) openTableMax(b.dataset.tid);
 });
 
-$("#theme-seal").addEventListener("click", (ev) => quickSwitchTheme(ev.currentTarget));
-$("#replay-theme").addEventListener("click", (ev) => replayAndRecast(ev.currentTarget));
-$("#replay-splash").addEventListener("click", () => window.__locusSplash?.play());
+bindRecordForm({ api, ui, getState: () => state, syncState: async () => { state = await api.getState(); }, renderMiddle, renderRight, pollJob, humanError, setDirty });
+bindAnalysis({
+  async openCreatedTask(id) {
+    ui.createOpen = false; setDirty(false); await refresh();
+    activateNav("analysis", { id, guard: false });
+  },
+  getState: () => state, ui, api, $, $$, refresh, refreshAfterJob, renderAll, renderShell, renderMiddle, renderRight,
+  syncState: async () => { state = await api.getState(); }, notifyAction: showActionNotice,
+  setStatus, setError, setDirty, humanError, runBusy, runJob, notify, pollJob, noteChangeHits, clearAllErrors,
+});
+
+const aiWork = $("#ai-work-status");
+const aiWorkLabels = {
+  literature_extract: "提取文献", knowledge_extract: "提取知识卡", knowledge_struct: "整理知识卡",
+  protocol_parse: "解析实验方案", record_form: "生成记录字段", record_map: "匹配记录字段",
+  handwriting_ocr: "识别手写记录", impact_assess: "评估变更影响", pause_assist: "整理执行建议",
+  analysis_recommend: "推荐分析方法", analysis_script: "准备分析脚本", analysis_summarize: "汇总分析结果",
+  context_chat: "回答上下文问题", database_rows: "生成入库草稿",
+};
+let siteChatRunning = 0;
+let aiWorkPending = false;
+async function refreshAiWork() {
+  if (!aiWork || aiWorkPending || document.hidden) return;
+  aiWorkPending = true;
+  try {
+    const tasks = DISPLAY_CFG && !exerciseStarted
+      ? Array.from({ length: siteChatRunning }, () => ({ task: "context_chat" }))
+      : (await api.activeAiTasks()).tasks;
+    const counts = new Map();
+    for (const { task } of tasks) counts.set(task, (counts.get(task) ?? 0) + 1);
+    aiWork.toggleAttribute("data-running", tasks.length > 0);
+    aiWork.querySelector("[data-ai-work-label]").textContent = tasks.length ? "助手任务 · " + tasks.length + " 项运行中" : "助手任务";
+    aiWork.querySelector("[data-ai-work-empty]").hidden = tasks.length > 0;
+    aiWork.querySelector("[data-ai-work-empty]").textContent = "当前没有运行中的 助手任务。";
+    const list = aiWork.querySelector("[data-ai-work-list]");
+    list.hidden = !tasks.length;
+    list.replaceChildren(...[...counts].map(([task, count]) => {
+      const item = document.createElement("li");
+      item.textContent = (aiWorkLabels[task] ?? "处理科研任务") + (count > 1 ? " × " + count : "");
+      return item;
+    }));
+  } catch {
+    aiWork.removeAttribute("data-running");
+    aiWork.querySelector("[data-ai-work-label]").textContent = "助手任务";
+    aiWork.querySelector("[data-ai-work-list]").hidden = true;
+    const empty = aiWork.querySelector("[data-ai-work-empty]");
+    empty.hidden = false;
+    empty.textContent = "暂时无法获取任务状态。";
+  } finally { aiWorkPending = false; }
+}
+aiWork?.addEventListener("toggle", () => { if (aiWork.open) void refreshAiWork(); });
+window.addEventListener("locus-site-ai-work", (event) => {
+  siteChatRunning = Math.max(0, siteChatRunning + event.detail);
+  void refreshAiWork();
+});
+document.addEventListener("visibilitychange", refreshAiWork);
+setInterval(refreshAiWork, 1200);
 document.addEventListener("click", (ev) => {
   if (ev.target.id !== "boot-retry") return;
   ev.target.disabled = true;
-  bootstrap();
+  init();
 });
 
-applyTheme(currentTheme(), { persist: false });
-refreshAiState().catch(() => {
-  $("#ai-chip-text").textContent = "AI 状态未知";
-  $("#ai-chip").dataset.state = "off";
-});
-bootstrap();
+init();

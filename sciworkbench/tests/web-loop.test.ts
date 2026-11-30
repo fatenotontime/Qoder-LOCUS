@@ -211,14 +211,14 @@ test("v2–v8 → v9 迁移：保留既有数据与原件 hash，补论文/附�
 });
 
 // ── AI：独立任务 + 进程内配置 ───────────────────────────────
-test("九个任务提示词与输出结构互不相同（不混用）", () => {
+test("十三个任务提示词与输出结构互不相同（不混用）", () => {
   const names = Object.keys(TASKS);
   // 合同 §6.2：E2 起知识提取改走 knowledge_struct（结构化批次），旧 knowledge_extract 暂留作逐段草稿路径。
-  assert.deepEqual(names.sort(), ["analysis_recommend", "context_chat", "handwriting_ocr", "impact_assess", "knowledge_extract", "knowledge_struct", "literature_extract", "pause_assist", "protocol_parse"]);
+  assert.deepEqual(names.sort(), ["analysis_recommend", "analysis_script", "analysis_summarize", "context_chat", "database_rows", "handwriting_ocr", "impact_assess", "knowledge_extract", "knowledge_struct", "literature_extract", "pause_assist", "protocol_parse", "record_form", "record_map"]);
   const systems = new Set(Object.values(TASKS).map((t) => t.system));
   const schemas = new Set(Object.values(TASKS).map((t) => t.schema));
-  assert.equal(systems.size, 9);
-  assert.equal(schemas.size, 9);
+  assert.equal(systems.size, names.length);
+  assert.equal(schemas.size, names.length);
   assert.ok(TASKS.knowledge_struct.schema.includes("schemaVersion")); // 结构化任务把版本写进输出契约
 });
 
@@ -556,6 +556,29 @@ test("HTTP：网页配置 AI → 状态可见、Key 不回显、可清除", asyn
 
     const cleared = (await (await fetch(`${base}/api/ai/config`, { method: "DELETE" })).json()) as { configured: boolean };
     assert.equal(cleared.configured, false);
+  } finally {
+    await new Promise<void>((r) => app.close(() => r()));
+  }
+});
+
+// S10-T1：原生 Node 直服务 public 时，构建期才注入的设置折扇文件按白名单只读映射（单一来源，不复制）
+test("S10-A5 叠加静态映射：/settings/settings-fan.{js,css} 只读可服务；白名单外与穿越 404；既有静态不受影响", async () => {
+  const app = await createApp(new MemoryStore());
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", () => r()));
+  const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  try {
+    const js = await fetch(`${base}/settings/settings-fan.js`);
+    assert.equal(js.status, 200);
+    assert.match(js.headers.get("content-type") ?? "", /javascript/);
+    assert.ok((await js.text()).length > 1000);
+    const css = await fetch(`${base}/settings/settings-fan.css`);
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get("content-type") ?? "", /text\/css/);
+    // 白名单外（同目录的 README 不暴露）与目录穿越均 404
+    assert.equal((await fetch(`${base}/settings/README.md`)).status, 404);
+    assert.equal((await fetch(`${base}/settings/../display/display-api.js`)).status, 404);
+    // 既有 public 静态不受影响
+    assert.equal((await fetch(`${base}/app.js`)).status, 200);
   } finally {
     await new Promise<void>((r) => app.close(() => r()));
   }

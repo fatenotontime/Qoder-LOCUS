@@ -128,7 +128,7 @@ test("提取发起：目的必填；附件须显式选择（空/重复/跨条目
   assert.equal(a.inputHash, b.inputHash); // 冻结输入＝内容版本，不随幂等键变
   assert.equal(a.run.chunks.length > 0, true);
   assert.equal(a.run.chunks.every((c) => c.status === "pending"), true);
-  assert.equal(a.run.promptVersion, "knowledge_struct/v1"); // 提示词版本进入 run，便于回溯
+  assert.equal(a.run.promptVersion, "knowledge_struct/v6"); // 提示词版本进入 run，便于回溯
   // 题录修订（条目版本变化）→ 输入指纹变化：旧回执不会被误当成同一输入
   const revised = updatePaper(state, paper.id, { year: "2021", reason: "核对原文" }).state;
   const c = prepareKnowledgeRun(revised, base);

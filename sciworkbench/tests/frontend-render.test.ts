@@ -9,7 +9,7 @@ import {
   topbarTopicHtml, emptyTopicGuideHtml, navHtml, panelErrorHtml, sidebarListHtml,
   topicOverviewHtml, topicTodosHtml, subqBlockHtml, nextStepHtml,
 } from "../public/lib/views.js";
-import { knowledgeLeftHtml, knowledgeWorkspaceHtml, knowledgeQueueHtml, kzCondSplit } from "../public/lib/pages/knowledge.js";
+import { knowledgeWorkspaceHtml, kzCondSplit } from "../public/lib/pages/knowledge.js";
 import { fmtTime, fmtEnum, fmtVersion, fmtNameOnce } from "../public/lib/format.js";
 
 const ISO = "2026-11-18T12:35:11.046Z";
@@ -88,35 +88,8 @@ const kzState = {
   knowledge,
 };
 
-// 人工陈述（缺陷 D）：无 cardId 的 pending 知识项，不得被文献/卡过滤掉，须独立成区可审。
-const STMT_TEXT = "该体系在 pH 7 下响应时间优于 1 s";
-const statementEnv = (revision, status) => ({
-  id: "ki_stm1", kind: "item", revision, history: [],
-  payload: {
-    contentType: "claim", nature: "human_judgment",
-    text: STMT_TEXT, subject: { raw: "课题甲" }, predicate: { raw: "当前认识" },
-    value: null, contextRefs: [], evidenceRefs: [], sourceRefs: [],
-    origin: { sourceClass: "human_statement", createdBy: "human", secondaryCitation: false },
-    scopeText: "", unknowns: [], topicIds: ["t1"], subquestionIds: [], review: { status, basis: "" },
-  },
-});
-const withStatement = (status) => ({ ...kzState, knowledge: { ...knowledge, items: [...knowledge.items, statementEnv(1, status)] } });
-
 const detailStripped = (h) => h.replace(/<pre class="perr-detail-body"[\s\S]*?<\/pre>/g, " ");
 const visibleText = (h) => detailStripped(h).replace(/<[^>]*>/g, " ").replace(/&[a-z]+;/g, " ").replace(/\s+/g, " ");
-
-const libRef = { kind: "item", id: "ki1", revision: 2 };
-const libData = {
-  viewId: "v1", scope: { topicId: "t1" }, mode: "formal",
-  elements: [{ ref: libRef, kind: "item", contentType: "claim", nature: "observation", sourceClass: "literature_report", reviewStatus: "confirmed", label: "响应时间 0.8 s", valueText: "0.8 s", unit: "s", unknownCount: 0, themeIds: ["th1"], sourceTokens: ["S1"], conditionTexts: ["温度＝25 °C"] }],
-  totals: { items: 1, datasets: 0, pending: 0, notFormal: 0 },
-  counts: { matched: 1, loaded: 1, totalKnown: 1 },
-  undivided: [], byTheme: [{ themeId: "th1", name: "pH 与响应", memberRefs: [libRef] }],
-  bySource: [{ token: "S1", label: "asset as1 v1", itemRefs: [libRef] }],
-  sources: [{ token: "S1", ref: { kind: "asset", id: "as1", version: "v1", contentHash: "h" }, label: "asset as1 v1" }],
-  cardIndex: [{ cardId: "c1", itemRefs: [libRef] }],
-  dedupNote: "去重以固定引用为准。", warnings: [], hasMore: false, nextCursor: null,
-};
 
 function allRendered() {
   const parts = [
@@ -130,30 +103,15 @@ function allRendered() {
     sidebarListHtml(state, { ...ui, nav: "analysis" }),
     sidebarListHtml(state, { ...ui, nav: "chat" }),
     topicOverviewHtml(state, ui), topicTodosHtml(state, ui), subqBlockHtml(state, ui), nextStepHtml(state, ui),
-    knowledgeLeftHtml(state, { ...ui, nav: "knowledge" }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c1" }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzTab: "cand" }),
-    knowledgeQueueHtml(state, { ...ui, nav: "knowledge" }),
+    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge" }),
+    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzReviewId: "c1" }),
     // E3：结构化壳分项区／旧版回查／旧卡结构化表单／主题面板／分项待审队列
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c1" }),
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } }),
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c2", kzStruct: "c2" }),
+    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzReviewId: "ki1" }),
+    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzReviewId: "ki1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } }),
+    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzReviewId: "c2" }),
     knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzPanel: "themes" }),
     knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", topicId: "", kzPanel: "themes" }),
-    knowledgeQueueHtml(kzState, { ...ui, nav: "knowledge" }),
-    // 缺陷 D：无卡人工陈述的独立待审区（右栏分区）与中栏独立审阅落点
-    knowledgeQueueHtml(withStatement("pending"), { ...ui, nav: "knowledge" }),
-    knowledgeWorkspaceHtml(withStatement("pending"), { ...ui, nav: "knowledge", kzTab: "todo" }),
-    knowledgeWorkspaceHtml(withStatement("pending"), { ...ui, nav: "knowledge", cardOpen: "c1" }),
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzJob: { status: "running", done: 1, total: 3, created: 2, chunkErrors: [] } }),
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzJob: { status: "paused", done: 1, total: 3, created: 2, chunkErrors: [] } }),
-    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzJob: { status: "error", done: 1, total: 3, created: 2, chunkErrors: [] } }),
-    // E6-B：库总览容器（读到数据／读取中／未接入／空库）与同源列表
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzPanel: "library", kzLib: { status: "ready", topicId: "t1", data: libData } }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzPanel: "library", kzLib: { status: "ready", topicId: "t1", data: libData, selected: "item:ki1@2" } }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzPanel: "library", kzLib: { status: "loading", topicId: "t1" } }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzPanel: "library", kzLib: { status: "unwired", topicId: "t1" } }),
-    knowledgeWorkspaceHtml(state, { ...ui, nav: "knowledge", kzPanel: "library", kzLib: { status: "empty", topicId: "t1", data: { ...libData, elements: [], byTheme: [], bySource: [], sources: [], undivided: [], cardIndex: [], counts: { matched: 0, loaded: 0, totalKnown: 0 }, totals: { items: 0, datasets: 0, pending: 0, notFormal: 0 } } } }),
+    knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge" }),
   ];
   return parts.join("\n");
 }
@@ -182,17 +140,17 @@ test("A7 报错条：默认文案为中文人话；原始信息只在「详情�
 
 test("A7 E3 分项审阅渲染：壳→项→条件→引文＋主题面板，动作与门槛文案齐全", () => {
   const mid = (patch) => visibleText(knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", ...patch }));
-  const shell = mid({ kzTab: "todo", cardOpen: "c1" });
+  const shell = mid({ kzReviewId: "ki1" });
   assert.ok(shell.includes("响应时间 0.8 s"), "知识项文本要显示");
-  assert.match(shell, /分项 0\/1 已确认/, "整卡状态由分项派生");
-  assert.ok(shell.includes("待审") && shell.includes("确认") && shell.includes("待补") && shell.includes("排除"), "三项动作可见");
+  assert.match(shell, /第 1\/3 项/, "单项核对可看到队列位置");
+  assert.ok(shell.includes("待审") && shell.includes("确认并收录") && shell.includes("待补") && shell.includes("排除") && shell.includes("跳过"), "审阅状态和操作可见");
   assert.ok(shell.includes("温度＝25 °C") && shell.includes("电解液 pH＝7.0"), "条件逐项显示（含中文单位）");
-  assert.ok(shell.includes("多处命中") && shell.includes("第2处") && shell.includes("第1处（当前）"), "引文定位状态与全部出现位置可见（含可采用的当前处）");
+  assert.ok(shell.includes("未能定位") && shell.includes("多处命中") && shell.includes("第2处"), "左栏采用固定引用，右栏可复核引文的新版候选位置");
   assert.ok(shell.includes("数字未解析：原文写法不规整"), "未知项显示原因与备注");
   assert.ok(shell.includes("标准差 0.02") && shell.includes("n=3"), "不确定度与样本量按模型给的原样显示");
   assert.ok(!shell.includes("（全部课题）"), "不用旧的整卡下拉兜底");
 
-  const shellHtml = knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c1" });
+  const shellHtml = knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzReviewId: "ki1" });
   assert.ok(shellHtml.includes('class="kcf-field" value="温度"'), "条件编辑预填条件名");
   assert.ok(shellHtml.includes('class="kcf-num" value="25"') && shellHtml.includes('class="kcf-unit" value="°C"'), "数值与单位按原值预填");
   assert.ok(shellHtml.includes("改条件"), "条件可修改（§12.3 步骤2）");
@@ -201,13 +159,13 @@ test("A7 E3 分项审阅渲染：壳→项→条件→引文＋主题面板，�
   assert.ok(shellHtml.includes('class="kef-cond" data-ctxid="kc1"') && shellHtml.includes('data-condid="kcn_1"'), "条件改绑要带回条件 id");
   assert.ok(shellHtml.includes('class="kef-item" data-iid="ki1"'), "知识项改绑入口带项 id");
 
-  const pinned = mid({ kzTab: "todo", cardOpen: "c1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } });
+  const pinned = mid({ kzReviewId: "ki1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } });
   assert.ok(pinned.includes("第1版") && pinned.includes("旧版只读"), "旧版回查显式标版次与只读");
   assert.ok(!pinned.includes("待补"), "旧版视图不给审核动作");
   assert.ok(pinned.includes("回到当前版"));
-  assert.ok(!knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzTab: "todo", cardOpen: "c1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } }).includes("改绑当前版"), "旧版只读视图不给改绑入口");
+  assert.ok(!knowledgeWorkspaceHtml(kzState, { ...ui, nav: "knowledge", kzReviewId: "ki1", kiView: { id: "ki1", revision: 1, payload: knowledge.items[0].payload } }).includes("改绑当前版"), "旧版只读视图不给改绑入口");
 
-  const struct = mid({ kzTab: "todo", cardOpen: "c2", kzStruct: "c2" });
+  const struct = mid({ kzReviewId: "c2" });
   assert.ok(struct.includes("结构化＝把这张旧卡的判断改写成"), "旧卡结构化说明可见");
   assert.ok(struct.includes("全部待审") || struct.includes("一律待审"), "结构化后回到待审要说明");
 
@@ -216,35 +174,23 @@ test("A7 E3 分项审阅渲染：壳→项→条件→引文＋主题面板，�
   assert.ok(themes.includes("本课题还没有知识项") === false, "有分项时不应显空态");
   assert.ok(mid({ kzPanel: "themes", topicId: "" }).includes("先在顶部选择课题"), "缺课题要给下一步");
 
-  const queue = visibleText(knowledgeQueueHtml(kzState, { ...ui, nav: "knowledge" }));
-  assert.ok(queue.includes("知识项待审") && queue.includes("响应时间 0.8 s"), "分项待审进入右栏队列");
+  const queue = mid({});
+  assert.ok(queue.includes("待审队列") && queue.includes("响应时间 0.8 s"), "分项进入总览的待审队列");
 
-  const todo = mid({ kzTab: "todo" });
+  const todo = mid({});
   assert.ok(todo.includes("未写归属"), "旧数据卡（无 paperId）按论文附件回查后仍归入所选文献");
 });
 
-test("A7 缺陷 D：无卡人工陈述进入独立待审区、可打开、可确认/改值", () => {
-  const pending = withStatement("pending");
-
-  // 右栏：卡内知识项与人工陈述分区并列；陈述不因无 cardId 被滤掉
-  const queue = knowledgeQueueHtml(pending, { ...ui, nav: "knowledge" });
-  assert.ok(queue.includes("人工陈述待审"), "右栏出现人工陈述待审分区标题");
-  assert.ok(queue.includes("卡内知识项待审"), "卡内知识项与人工陈述分区并列");
-  assert.ok(queue.includes(STMT_TEXT), "人工陈述出现在待审队列");
-  assert.match(queue, /class="kzq-kitem" data-iid="ki_stm1" data-cid=""/, "陈述项无 cardId，走无卡路径");
-
-  // 中栏「分项」：独立审阅落点，复用知识项详情（可确认、可改值、来源标注人工陈述）
-  const mid = knowledgeWorkspaceHtml(pending, { ...ui, nav: "knowledge", kzTab: "todo" });
-  assert.ok(mid.includes("人工陈述待审"), "中栏有独立的人工陈述审阅区");
-  assert.match(mid, /<div class="kitem"[^>]*data-iid="ki_stm1"/, "陈述渲染为可打开的 kitem 详情");
-  assert.ok(mid.includes('class="ki-ok" data-iid="ki_stm1"'), "陈述有确认入口");
-  assert.ok(mid.includes('class="ki-save" data-iid="ki_stm1"'), "陈述有改值入口");
-  assert.ok(mid.includes("人工陈述"), "来源如实标注人工陈述，不冒充证据");
-
-  // 已确认的陈述不再出现在待审区（确认后离开待审 → 可进入主题「当前认识」）
-  const confirmed = knowledgeQueueHtml(withStatement("confirmed"), { ...ui, nav: "knowledge" });
-  assert.ok(!confirmed.includes(STMT_TEXT), "已确认陈述不在待审队列");
-  assert.ok(!knowledgeWorkspaceHtml(withStatement("confirmed"), { ...ui, nav: "knowledge", kzTab: "todo" }).includes("人工陈述待审"), "已确认陈述不在中栏待审区");
+test("审阅页只高亮原件中唯一命中的固定引文", () => {
+  const quote = "响应时间 0.8 s";
+  const evidence = { ...knowledge.evidence[0].history[0].payload, locationStatus: "matched", quote };
+  const know = { ...knowledge, evidence: [{ ...knowledge.evidence[0], history: [{ revision: 1, payload: evidence }] }] };
+  const render = (raw) => knowledgeWorkspaceHtml({ ...kzState, knowledge: know, assets: [{ ...state.assets[0], text: raw }] },
+    { ...ui, nav: "knowledge", kzReviewId: "ki1" });
+  assert.match(render(quote), /<mark>响应时间 0\.8 s<\/mark>/);
+  const repeated = render(quote + "\n" + quote);
+  assert.match(repeated, /多处命中，待人工定位/);
+  assert.doesNotMatch(repeated, /<mark>/);
 });
 
 test("A7 条件写法拆分：名称与值分开，不出现「温度＝温度＝…」", () => {

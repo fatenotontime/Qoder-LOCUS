@@ -9,12 +9,6 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='13' fill='%23a63f2e'/%3E%3Crect x='8' y='8' width='48' height='48' rx='6' fill='none' stroke='%23fbf3e8' stroke-width='2'/%3E%3Ctext x='32' y='45' font-family='serif' font-size='33' fill='%23fbf3e8' text-anchor='middle'%3E%E8%BF%B9%3C/text%3E%3C/svg%3E" />
   <script>
     try {
-      var t = localStorage.getItem("locus.theme.v1");
-      if (t === "paper" || t === "tech") document.documentElement.dataset.theme = t;
-    } catch (e) {}
-  </script>
-  <script>
-    try {
       var seen = localStorage.getItem("locus.splash.v1");
       var d = new Date(), today = d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
       if (seen === today) document.documentElement.dataset.splash = "skip";
@@ -22,9 +16,12 @@
   </script>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/knowledge-stage.css" />
-  <link rel="stylesheet" href="/knowledge-container.css" />
+  <link rel="stylesheet" href="/lib/s10-workbench.css" />
+  <link rel="stylesheet" href="/lib/showcase.css" />
+  <link rel="stylesheet" href="/lib/science-views.css" />
 <meta name="locus-note" content="本地开发版：左栏 导航/本页列表 · 中栏 主工作区 · 右栏 规范识别结果；模型设置在左栏底部（保存后本机留存，不入库）" />
   <link rel="stylesheet" href="/splash.css" />
+  <link rel="stylesheet" href="/settings/settings-fan.css" />
   <style>
     #boot-warn { display: none; }
     html[data-boot="fail"] #boot-warn {
@@ -44,6 +41,9 @@
     #boot-warn code { background: #f2e9d9; border-radius: 4px; padding: 1px 6px; }
     #boot-warn a { color: #a63f2e; }
   </style>
+  <link rel="stylesheet" href="/lib/pages/experiment-overview.css">
+  <link rel="stylesheet" href="/vendor/tabulator/tabulator.css">
+  <link rel="stylesheet" href="/lib/pages/database-browser.css">
 </head>
 <body>
   <div id="boot-warn" role="alert">
@@ -54,7 +54,7 @@
     </div>
   </div>
   <header class="topbar">
-    <button class="brand-seal" id="theme-seal" type="button" title="换卷（切换主题）" aria-label="换卷：切换宣纸与光卷主题" aria-pressed="false">
+    <div class="brand-seal" id="brand-seal" role="img" aria-label="研迹">
       <span class="seal-scroll" aria-hidden="true">
         <svg class="seal-art" viewBox="444.5 437.5 311 221" preserveAspectRatio="xMidYMid meet" focusable="false">
           <defs>
@@ -84,13 +84,12 @@
           </g>
         </svg>
       </span>
-    </button>
+    </div>
     <div class="brand">
       <svg class="brand-en" viewBox="463.7 457.22 268.31 65.61" preserveAspectRatio="xMidYMid meet" role="img" aria-label="LOCUS" focusable="false">
         <path fill-rule="evenodd" d="M548.94 459.04C550.32 458.88 551.98 458.69 553.07 459.22C554.09 459.70 555.14 460.81 555.40 461.89C555.70 463.09 555.13 464.79 554.37 466.20C553.40 468.00 551.62 469.83 549.45 471.46C546.55 473.64 541.85 475.95 537.90 477.32C534.11 478.64 527.04 480.94 526.26 479.65C525.29 478.06 534.01 468.83 537.55 465.42C540.02 463.06 542.47 461.30 544.62 460.25C546.16 459.50 547.50 459.21 548.94 459.04ZM558.08 463.87C558.24 462.52 558.02 460.85 557.30 459.82C556.58 458.78 555.11 458.09 553.76 457.66C552.25 457.19 550.41 457.13 548.59 457.32C546.48 457.54 544.20 458.10 541.86 459.22C538.86 460.65 535.54 463.02 532.38 465.94C528.35 469.67 524.19 478.61 520.31 480.43C517.96 481.53 515.83 480.64 513.41 480.43C510.68 480.19 507.51 479.68 504.79 478.88C502.18 478.11 499.50 477.05 497.37 475.77C495.49 474.64 492.97 471.55 492.54 471.81C492.30 471.95 492.63 473.14 492.97 473.79C493.42 474.64 494.31 475.49 495.30 476.29C496.60 477.33 498.35 478.43 500.30 479.22C502.69 480.19 505.76 480.79 508.75 481.29C512.07 481.84 518.58 480.49 519.36 482.24C520.32 484.41 512.95 491.12 509.53 495.35C506.13 499.54 502.70 506.09 498.92 507.50C496.12 508.55 493.11 506.50 490.13 506.30C487.07 506.09 483.69 505.99 480.81 506.30C478.28 506.57 476.00 507.07 473.74 507.85C471.51 508.62 469.03 509.59 467.36 510.95C465.89 512.16 464.50 513.87 464.00 515.35C463.59 516.55 463.60 517.96 464.00 518.97C464.37 519.92 465.20 520.71 466.16 521.30C467.34 522.04 469.29 522.46 470.81 522.68C472.22 522.88 473.38 522.87 474.95 522.68C477.11 522.41 479.99 521.71 482.54 520.78C485.33 519.76 488.19 518.29 490.99 516.64C494.00 514.88 496.04 511.07 499.96 510.44C505.98 509.46 518.39 516.42 524.62 517.68C528.31 518.43 531.01 518.69 533.59 518.71C535.55 518.73 537.07 518.54 538.76 518.20C540.46 517.85 542.09 517.36 543.76 516.64C545.60 515.85 547.32 514.98 549.28 513.54C551.99 511.55 556.68 504.78 558.08 505.26C558.99 505.58 558.26 508.91 558.85 510.35C559.37 511.61 560.12 512.71 561.18 513.54C562.37 514.47 564.25 515.19 565.84 515.44C567.36 515.68 568.91 515.51 570.49 515.09C572.30 514.62 574.35 513.62 576.01 512.51C577.65 511.40 579.14 509.91 580.41 508.45C581.62 507.06 582.71 505.49 583.51 503.97C584.25 502.58 583.98 500.56 585.15 499.74C586.70 498.66 590.26 500.03 593.09 499.57C596.50 499.01 603.31 495.15 604.12 496.12C604.73 496.85 601.75 499.98 601.10 501.90C600.53 503.63 600.11 505.48 600.24 507.07C600.36 508.50 600.94 510.01 601.62 511.04C602.19 511.90 602.90 512.48 603.78 513.02C604.78 513.64 605.92 514.16 607.40 514.40C609.54 514.75 612.75 514.65 615.50 514.06C618.60 513.39 621.94 511.80 624.99 510.26C628.09 508.70 630.80 506.97 633.96 504.75C637.84 502.00 645.53 494.07 646.37 494.74C647.12 495.34 641.56 503.20 640.94 505.87C640.63 507.24 640.65 508.16 640.94 509.14C641.22 510.08 641.72 511.08 642.58 511.64C643.68 512.37 645.99 512.61 647.41 512.51C648.57 512.42 649.42 511.98 650.51 511.47C651.91 510.82 653.33 509.95 655.00 508.71C657.44 506.91 662.86 500.91 663.45 501.30C663.76 501.50 662.57 503.23 662.50 504.31C662.42 505.54 662.65 507.31 663.19 508.28C663.61 509.04 664.17 509.55 665.00 509.92C666.17 510.44 668.23 510.55 669.83 510.44C671.45 510.32 672.93 509.90 674.66 509.23C676.88 508.36 679.07 507.15 681.90 505.26C686.53 502.18 695.99 490.48 699.15 491.47C701.27 492.13 701.55 498.36 701.99 501.04C702.30 502.90 703.11 504.76 702.16 505.87C700.67 507.61 693.07 506.25 690.18 507.33C688.30 508.03 686.51 509.06 685.95 510.18C685.55 511.00 685.75 512.14 686.13 512.94C686.53 513.79 687.47 514.53 688.45 515.09C689.65 515.78 691.57 516.27 692.94 516.47C694.05 516.64 694.91 516.63 696.04 516.47C697.49 516.27 699.48 515.74 700.87 515.09C702.07 514.54 703.05 514.04 703.98 513.02C705.20 511.69 705.25 508.69 707.08 507.33C709.62 505.44 715.77 506.06 719.32 504.75C722.35 503.63 725.00 501.91 727.26 500.43C729.10 499.23 731.89 497.47 732.00 496.73C732.04 496.46 731.84 496.17 731.57 496.12C730.60 495.94 726.29 499.81 723.81 501.12C721.72 502.23 720.11 502.99 717.77 503.71C714.79 504.63 708.93 506.97 707.25 505.78C706.06 504.93 706.98 502.32 706.48 500.35C705.84 497.85 703.61 494.11 703.37 492.07C703.24 490.92 703.26 490.23 703.72 489.31C704.36 488.00 707.32 486.40 707.68 485.34C707.86 484.82 707.77 484.33 707.51 483.96C707.20 483.52 706.39 483.04 705.70 483.02C704.81 482.99 703.48 483.74 702.60 484.40C701.73 485.04 700.98 485.99 700.44 486.90C699.93 487.75 700.17 488.58 699.41 489.66C697.68 492.10 691.59 496.54 687.76 499.40C684.33 501.96 680.64 504.55 677.59 506.12C675.33 507.29 673.17 508.38 671.38 508.54C670.08 508.65 668.73 508.45 667.93 507.85C667.22 507.31 666.72 506.35 666.64 505.35C666.53 503.95 667.42 502.08 668.36 500.18C669.72 497.44 674.52 492.86 674.74 490.86C674.84 489.99 674.48 489.25 673.97 488.88C673.41 488.47 672.32 488.29 671.38 488.71C669.47 489.56 667.10 494.57 664.74 497.24C662.43 499.86 659.78 502.55 657.41 504.57C655.46 506.24 653.62 507.75 651.72 508.71C650.11 509.53 648.06 510.52 646.89 510.26C646.08 510.09 645.36 509.38 645.08 508.63C644.74 507.68 645.01 506.41 645.60 504.83C646.81 501.57 654.35 493.51 654.57 491.03C654.64 490.18 654.30 489.62 653.79 489.22C653.13 488.71 651.79 488.31 650.51 488.71C647.86 489.53 643.93 495.49 640.17 498.54C636.25 501.71 631.47 505.09 627.40 507.33C624.06 509.18 620.69 510.70 617.75 511.47C615.45 512.07 613.23 512.34 611.37 512.16C609.87 512.02 608.45 511.64 607.40 510.95C606.46 510.34 605.64 509.53 605.24 508.45C604.74 507.11 604.87 504.92 605.24 503.28C605.62 501.64 606.44 500.14 607.49 498.62C608.71 496.83 610.42 494.81 612.40 493.36C614.54 491.80 618.17 490.08 619.99 489.74C620.93 489.57 621.57 489.68 622.23 489.91C622.85 490.13 623.55 490.59 623.87 491.03C624.13 491.39 624.26 491.76 624.21 492.24C624.14 493.05 622.44 494.63 622.66 495.35C622.84 495.93 623.99 496.53 624.64 496.47C625.37 496.40 626.29 495.33 626.80 494.66C627.24 494.08 627.55 493.41 627.66 492.76C627.77 492.14 627.74 491.43 627.49 490.86C627.22 490.25 626.63 489.66 626.02 489.22C625.36 488.75 624.58 488.39 623.61 488.19C622.27 487.91 620.41 487.88 618.61 488.19C616.35 488.57 613.42 489.68 611.19 490.78C609.15 491.78 607.70 493.39 605.67 494.40C603.48 495.49 600.72 496.30 598.43 496.98C596.44 497.58 594.74 498.10 592.74 498.36C590.57 498.65 586.87 498.85 585.84 498.54C585.50 498.43 585.39 498.38 585.24 498.11C584.86 497.41 585.45 494.74 585.07 493.45C584.76 492.41 584.23 491.62 583.51 490.86C582.70 490.01 581.46 489.09 580.32 488.71C579.24 488.35 578.24 488.34 576.87 488.53C574.72 488.84 570.91 490.22 568.77 491.29C567.20 492.08 566.21 492.80 564.97 493.88C563.52 495.15 561.85 496.97 560.75 498.62C559.75 500.12 559.77 501.68 558.51 503.28C556.58 505.73 551.87 509.22 549.11 510.95C547.21 512.14 545.76 512.71 543.93 513.37C542.03 514.05 540.30 514.65 537.90 514.92C534.49 515.30 530.06 515.24 525.31 514.58C518.90 513.68 504.89 510.30 503.06 508.88C502.70 508.61 502.58 508.49 502.63 508.11C502.84 506.47 510.25 500.63 513.84 496.38C517.66 491.86 520.55 484.33 524.79 481.64C528.11 479.53 532.10 480.50 535.83 479.39C539.86 478.20 544.55 476.59 548.07 474.56C551.18 472.79 554.43 470.39 556.09 468.27C557.23 466.81 557.90 465.34 558.08 463.87ZM575.32 490.95C575.73 490.88 576.09 490.81 576.27 491.03C576.61 491.45 575.79 493.36 575.93 494.31C576.04 495.10 576.36 495.77 576.79 496.38C577.24 497.02 577.85 497.56 578.60 498.02C579.51 498.58 581.60 498.59 581.96 499.31C582.26 499.92 581.64 500.80 581.27 501.73C580.72 503.12 579.82 505.18 578.68 506.73C577.47 508.39 575.76 510.17 574.11 511.30C572.66 512.30 570.98 513.11 569.46 513.37C568.11 513.59 566.58 513.63 565.49 513.02C564.34 512.39 563.24 510.93 562.82 509.49C562.31 507.75 562.64 505.24 563.34 503.11C564.16 500.59 566.36 497.38 567.99 495.52C569.19 494.15 570.42 493.28 571.70 492.50C572.87 491.79 574.49 491.08 575.32 490.95ZM696.56 507.85C698.42 507.69 701.44 507.39 701.82 508.11C702.14 508.71 700.72 510.33 699.92 511.21C699.13 512.08 698.24 512.85 697.08 513.37C695.67 514.00 693.40 514.66 691.90 514.40C690.61 514.18 689.04 513.20 688.54 512.42C688.21 511.90 688.19 511.19 688.37 510.69C688.55 510.18 688.98 509.78 689.66 509.40C691.00 508.67 694.40 508.04 696.56 507.85ZM480.12 508.54C482.75 508.18 485.63 508.21 488.23 508.37C490.67 508.52 494.32 508.75 495.30 509.40C495.67 509.65 495.89 509.90 495.82 510.26C495.58 511.42 490.57 514.46 487.71 516.13C484.88 517.79 481.71 519.44 478.75 520.27C476.08 521.00 472.93 521.46 470.81 521.13C469.31 520.90 467.86 520.38 467.10 519.49C466.41 518.68 466.06 517.26 466.24 516.21C466.43 515.10 467.43 513.94 468.40 513.02C469.51 511.97 471.02 511.14 472.71 510.44C474.80 509.57 477.58 508.89 480.12 508.54Z"/>
       </svg>
       <span class="brand-sub">科研上下文工作台</span>
-      <span class="brand-hint">点击标识换主题</span>
     </div>
     <div id="curtopic" class="curtopic-slot"><span class="skel skel-topic"></span></div>
     <div class="top-actions">
@@ -98,30 +97,23 @@
       <span id="status" class="op-status" data-state="busy">读取卷宗…</span>
       <span id="dirty-badge" class="dirty-badge" title="当前页有未保存编辑" hidden>未保存</span>
       <span id="status-live" class="sr-only" role="status" aria-live="polite"></span>
-      <button class="ai-chip" id="ai-chip" type="button" aria-label="打开 AI 配置" aria-controls="ai-drawer" aria-expanded="false">
-        <span class="ai-dot" aria-hidden="true"></span>
-        <span id="ai-chip-text">AI 读取中</span>
-      </button>
-      <button class="replay-btn" id="replay-splash" type="button" title="重播开卷启动动画">启卷</button>
-      <button class="replay-btn" id="replay-theme" type="button" title="完整重绘当前页，并换到另一卷">
-        <span class="replay-glyph" aria-hidden="true">↻</span>
-        <span>重播换卷</span>
-      </button>
+      <details id="ai-work-status" class="ai-work-status">
+        <summary><span class="ai-work-dot" aria-hidden="true"></span><span data-ai-work-label>助手任务</span></summary>
+        <div class="ai-work-panel"><p data-ai-work-empty>当前没有运行中的 助手任务。</p><ul data-ai-work-list hidden></ul></div>
+      </details>
     </div>
   </header>
 
 <div class="shell-body">
     <aside class="spine-shell" aria-label="卷目">
-      <nav class="nav spine" id="nav" aria-label="七卷导航">
-        <button class="navitem" data-nav="topic"><span class="navsigil">课</span><span class="navlabel">课题</span></button>
-        <button class="navitem" data-nav="papers"><span class="navsigil">文</span><span class="navlabel">文献</span></button>
-        <button class="navitem" data-nav="knowledge"><span class="navsigil">知</span><span class="navlabel">知识</span></button>
-        <button class="navitem" data-nav="protocol"><span class="navsigil">案</span><span class="navlabel">方案</span></button>
-        <button class="navitem" data-nav="record"><span class="navsigil">行</span><span class="navlabel">记录</span></button>
-        <button class="navitem" data-nav="analysis"><span class="navsigil">析</span><span class="navlabel">分析</span></button>
-        <button class="navitem" data-nav="chat"><span class="navsigil">谈</span><span class="navlabel">对话</span></button>
+      <nav class="nav spine" id="nav" aria-label="工作台导航">
+        <button class="navitem" data-nav="topic"><span class="navsigil" aria-hidden="true"><img alt="" src="/assets/paper/workbench/nav-topic.webp"></span><span class="navlabel">课题</span></button>
+        <button class="navitem" data-nav="literature"><span class="navsigil" aria-hidden="true"><img alt="" src="/assets/paper/workbench/nav-literature.webp"></span><span class="navlabel">文献</span></button>
+        <button class="navitem" data-nav="experiments"><span class="navsigil" aria-hidden="true"><img alt="" src="/assets/paper/workbench/nav-experiments.webp"></span><span class="navlabel">实验</span></button>
+        <button class="navitem" data-nav="analysis"><span class="navsigil" aria-hidden="true"><img alt="" src="/assets/paper/workbench/nav-analysis.webp"></span><span class="navlabel">数据</span></button>
+        <button class="navitem" data-nav="chat"><span class="navsigil" aria-hidden="true"><img alt="" src="/assets/paper/workbench/nav-chat.webp"></span><span class="navlabel">对话</span></button>
       </nav>
-      <div class="spine-foot" aria-hidden="true">卷末</div>
+      <div class="spine-foot"><button id="settings-open" class="modelbtn" type="button">设置</button></div>
     </aside>
 
     <div class="app">
@@ -138,13 +130,13 @@
             </div>
           </div>
         </div>
-        <div class="leftfoot">
-          <button id="ai-open" class="modelbtn" type="button">模型设置 <span class="hint" id="ai-state">读取中…</span></button>
-        </div>
       </aside>
 
       <main class="pane mid">
         <div class="pane-title" id="mid-title">卷宗</div>
+        <div id="workbench-top" class="workbench-top" hidden></div>
+        <nav id="workbench-section-nav" class="workbench-section-nav" hidden></nav>
+        <button id="detail-back" class="detail-back" data-back type="button" hidden>← 返回列表</button>
         <div id="err-mid"></div>
         <div id="create-area"></div>
         <div id="tools-area"></div>
@@ -164,7 +156,7 @@
         </div>
       </main>
 
-      <aside class="pane right">
+      <aside class="pane right" id="detail-pane">
         <div class="pane-title" id="right-title">结果</div>
         <div id="err-right"></div>
         <div id="right-content">
@@ -700,52 +692,33 @@
     <div class="nd-head"><strong>卷目</strong><button id="nd-close" type="button">关闭</button></div>
     <div class="nd-list" id="nd-list"></div>
     <div class="nd-foot">
-      <button type="button" class="nd-util" data-open-ai>AI 配置</button>
+      <button type="button" class="nd-util" data-open-settings>设置</button>
       <button type="button" class="nd-util" data-close-navdrawer>返回卷宗</button>
     </div>
   </aside>
 
-  <aside class="drawer utility-drawer" id="ai-drawer" hidden role="dialog" aria-modal="true" aria-label="AI 配置" tabindex="-1">
-    <div class="drawer-head"><strong>AI 配置</strong><button id="ai-close" type="button">关闭</button></div>
-    <div class="drawer-meta" id="ai-state-2">读取中…</div>
-    <div class="drawer-meta">配置保存后本机留存（数据目录），不入库、不写日志、不提交 Git。</div>
-    <div class="ai-panel" id="aiconfig">
-      <div class="row">
-        <label class="sr-only" for="ai-base">接口地址 baseUrl</label>
-        <input id="ai-base" placeholder="接口地址 baseUrl" />
-        <label class="sr-only" for="ai-model">模型名</label>
-        <input id="ai-model" placeholder="模型名" />
-        <label class="sr-only" for="ai-key">API Key（仅进程内存）</label>
-        <input id="ai-key" type="password" placeholder="Key（保存后本机留存，不入库）" />
-        <label class="sr-only" for="ai-timeout">超时时间（秒）</label>
-        <input id="ai-timeout" type="number" min="5" max="600" placeholder="超时(秒) 默认120" />
+  <div id="model-settings-fields" hidden>
+    <p class="fan-note" id="ai-state-2">读取配置…</p>
+    <div id="aiconfig">
+      <label>接口地址<input id="ai-base" type="url" placeholder="https://…/v1" autocomplete="off" /></label>
+      <label>模型名<input id="ai-model" autocomplete="off" /></label>
+      <label>API Key<input id="ai-key" type="password" autocomplete="off" /></label>
+      <label>超时（秒）<input id="ai-timeout" type="number" min="5" max="600" placeholder="120" /></label>
+      <div class="model-settings-actions">
         <button class="primary" id="ai-save" type="button">保存配置</button>
         <button id="ai-test" type="button">测试连接</button>
         <button id="ai-models" type="button">检测可用模型</button>
         <button id="ai-clear" type="button">清除</button>
       </div>
-      <p class="hint" id="ai-msg"></p>
+      <p class="hint" id="ai-msg" role="status"></p>
       <div id="ai-models-list" hidden></div>
     </div>
-  </aside>
+  </div>
 
   <aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
     <div class="drawer-head"><strong id="drawer-title">修订历史</strong><button id="drawer-close" type="button">关闭</button></div>
     <div class="drawer-meta" id="drawer-meta"></div>
     <div id="drawer-body"></div>
-  </aside>
-
-  <aside class="drawer topic-switcher" id="topic-switcher" hidden role="dialog" aria-modal="true" aria-label="切换课题" tabindex="-1">
-    <div class="drawer-head"><strong>切换课题</strong><button id="ts-close" type="button">关闭</button></div>
-    <input id="ts-search" class="ts-search" placeholder="搜索课题名称或研究问题" aria-label="搜索课题" />
-    <div class="ts-list" id="ts-list"></div>
-    <details class="ts-newbox"><summary>新建课题</summary>
-      <div class="ts-newform">
-        <input id="ts-new-name" placeholder="课题名称" />
-        <input id="ts-new-q" placeholder="研究问题（可选）" />
-        <button class="primary" id="ts-new-create" type="button">开卷</button>
-      </div>
-    </details>
   </aside>
 
 <div class="scroll-switch" id="scroll-switch" hidden aria-hidden="true">
@@ -755,12 +728,13 @@
     <div class="scroll-caption">换卷</div>
   </div>
 
-  <div class="replay-layer" id="replay-layer" hidden aria-hidden="true">
-    <div class="replay-blueprint" id="replay-blueprint"></div>
-    <div class="replay-caption">换卷 · 重绘</div>
-  </div>
 
+  <dialog id="workbench-dialog" class="workbench-dialog" aria-labelledby="workbench-dialog-title"></dialog>
+  <dialog id="record-output-plan" class="show-card"><h3>整理实验记录</h3><ol></ol><p role="status" data-plan-message></p>
+    <form method="dialog"><button type="submit">关闭</button></form></dialog>
+  <div class="action-notice" id="action-notice" hidden><span role="status" aria-live="polite"></span><button type="button" aria-label="关闭操作提示">×</button></div>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/settings/settings-fan.js"></script>
   <script src="/splash.js"></script>
   <script>
     // 直接打开文件或被错误根目录的静态预览打开时，external css/js 会 404，

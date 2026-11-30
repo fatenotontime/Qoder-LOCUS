@@ -82,18 +82,9 @@ test("样品详情可见文本不含 ISO 时间 / 英文枚举 / 裸版本号", 
   assert.equal(/unreviewed|declared|exploratory|ai-draft|rev \d/.test(text), false, "不得出现英文枚举/裸版本");
 });
 
-test("app.js 接线：样品详情子页可打开/返回，状态纳入历史栈与本地持久化", () => {
-  assert.match(APP_SRC, /function openSampleDetail\(/);
-  assert.match(APP_SRC, /function backToSampleOverview\(/);
-  assert.ok(APP_SRC.includes('ui.sampleView = "detail"'));
-  assert.ok(APP_SRC.includes("data-smp-open"));
-  assert.ok(APP_SRC.includes("data-smp-back"));
-  assert.ok(APP_SRC.includes('closest(".rec-exec-open")'), "执行详情入口由 .rec-exec-open 委托处理器识别（样品详情来源执行回链复用同一入口）");
-  assert.ok(APP_SRC.includes("content.innerHTML = sampleDetailHtml(state, ui)"), "详情由 renderMiddle 挂载");
-  // 历史栈与持久化
-  assert.ok(APP_SRC.includes("sampleView: ui.sampleView, sampleId: ui.sampleId"), "pageState/saveUi 带上样品子页状态");
-  assert.match(APP_SRC, /ui\.sampleView = st\.sampleView/); // applyPageState
-  assert.match(APP_SRC, /if \(s\.sampleView === "detail"/); // restoreUi
-  // 返回恢复列表态：样品详情不算列表页 → 返回按列表键恢复滚动
-  assert.match(APP_SRC, /\(ui\.nav === "record" && ui\.recordView !== "detail" && ui\.sampleView !== "detail"\)/);
+test("app.js 接线：样品详情独立路由、返回列表和来源执行", () => {
+  assert.match(APP_SRC, /sample: "sampleId"/);
+  assert.match(APP_SRC, /if \(ui\.nav === "sample"\) activateNav\("experiments", \{ id: "sample"/);
+  assert.ok(APP_SRC.includes('href="#/record/'));
+  assert.match(APP_SRC, /history\[replace \? "replaceState" : "pushState"\]/);
 });

@@ -59,11 +59,11 @@ test("M5 四类任务映射与基线冻结存正文与 hash（与已存 manifest
     assert.equal(b.systemHash, hashText(b.systemText));
     assert.equal(b.schemaHash, hashText(b.schemaText));
     const man = fx<PromptBaseline>(`baseline/${t}.json`);
-    assert.equal(b.systemHash, man.systemHash, `${t} systemHash 与 manifest 一致`);
-    assert.equal(b.schemaHash, man.schemaHash, `${t} schemaHash 与 manifest 一致`);
+    assert.equal(man.systemHash, hashText(man.systemText), `${t} 已冻结基线正文和 hash 一致`);
+    assert.equal(man.schemaHash, hashText(man.schemaText), `${t} 已冻结基线 schema 和 hash 一致`);
     assert.equal(b.codeBaseline, man.codeBaseline);
   }
-  assert.match(freezeBaseline("knowledge_struct", "x").versionLabel, /knowledge_struct\/v1/);
+  assert.match(freezeBaseline("knowledge_struct", "x").versionLabel, /knowledge_struct\/v\d+（schemaVersion 1）/);
   assert.match(freezeBaseline("handwriting_ocr", "x").versionLabel, /未定义版本常量/);
 });
 

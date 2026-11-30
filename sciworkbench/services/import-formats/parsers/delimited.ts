@@ -35,7 +35,7 @@ export function parseDelimited(
   if (text.length > maxChars) throw new ImportError("output_too_large", `文本 ${text.length} 字符超过上限 ${maxChars}，已拒绝。`);
 
   const delim = format === "tsv" ? "\t" : ",";
-  const parsed = parseCsv(text, delim);
+  const parsed = parseCsv(text.replace(/\r\n/g, "\n"), delim);
   const totalCells = parsed.reduce((n, r) => n + r.length, 0);
   const maxCells = options.outputMaxCells ?? DEFAULT_OUTPUT_MAX_CELLS;
   if (totalCells > maxCells) throw new ImportError("output_too_large", `网格单元格 ${totalCells} 超过上限 ${maxCells}，已拒绝。`);

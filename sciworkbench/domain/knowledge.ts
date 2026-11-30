@@ -375,6 +375,8 @@ export interface ExtractionRunRecord {
   readonly paperRef: SourceRef;
   readonly attachmentRefs: SourceRef[];
   readonly purpose: string;
+  readonly questionText?: string;
+  readonly scopeNote?: string;
   readonly topicId?: string;
   readonly subquestionId?: string;
   readonly promptVersion: string;

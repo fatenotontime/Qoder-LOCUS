@@ -212,7 +212,19 @@ export function parsedSummaryText(parsed: ParseResult): string {
   return parsed.textBlocks.map((b) => b.text).join("\n\n").trim();
 }
 
+export function documentOffsets(parsed: ParseResult): NonNullable<AssetRecord["documentBlocks"]> {
+  const text = parsedSummaryText(parsed);
+  let cursor = 0;
+  return parsed.textBlocks.flatMap(({ text: block, origin }) => {
+    const value = block.trim();
+    const start = value ? text.indexOf(value, cursor) : -1;
+    if (start < 0) return [];
+    cursor = start + value.length;
+    return [{ start, end: cursor, origin }];
+  });
+}
 export interface BinaryAssetInput {
+  documentBlocks?: AssetRecord["documentBlocks"];
   kind: AssetRecord["kind"];
   name: string;
   /** M OriginalStore 原件标识（`orig_<sha256>`）。 */
@@ -234,7 +246,7 @@ export function makeBinaryAsset(input: BinaryAssetInput): AssetRecord {
   return {
     id: `ast_${randomUUID()}`, kind: input.kind, name: (input.name ?? "").trim() || "未命名",
     topicId: input.topicId || undefined, bytes: input.byteLength, hash: input.hash, fingerprint: input.hash,
-    text: input.summary ?? "", originalId: input.originalId, mediaType: input.mediaType, createdAt: now(),
+    text: input.summary ?? "", documentBlocks: input.documentBlocks, originalId: input.originalId, mediaType: input.mediaType, createdAt: now(),
   };
 }
 
@@ -287,11 +299,12 @@ export function importParsedFile(
   state: LocusState,
   asset: AssetRecord,
   parsed: ParseResult,
-  opts: { topicId?: string; paperId?: string } = {},
+  opts: { topicId?: string; executionId?: string; paperId?: string; role?: PaperAttachment["role"]; version?: string } = {},
 ): ParsedFileImport {
   assertUniqueHash(state, asset.fingerprint!);
   const warnings = [...parsed.warnings];
   const unknowns = [...parsed.unknowns];
+  if (opts.executionId && asset.kind === "measurement") asset = { ...asset, executionId: opts.executionId };
   let next: LocusState = { ...state, assets: [...state.assets, asset] };
   let tables = 0;
   let cards = 0;
@@ -300,19 +313,19 @@ export function importParsedFile(
     const paper = next.papers.find((p) => p.id === opts.paperId);
     if (!paper) throw new AppError(404, `论文条目不存在：${opts.paperId}`);
     if (asset.kind !== "literature") throw new AppError(422, "论文附件须为文献类原件（PDF/DOCX/MD/TXT）。");
-    const attachment: PaperAttachment = { id: `att_${randomUUID()}`, paperId: paper.id, assetId: asset.id, role: "fulltext", version: "", createdAt: now() };
+    const attachment: PaperAttachment = { id: `att_${randomUUID()}`, paperId: paper.id, assetId: asset.id, role: opts.role ?? "fulltext", version: opts.version ?? "", createdAt: now() };
     next = { ...next, attachments: [...next.attachments, attachment] };
   }
 
   if (asset.kind === "measurement" && M_TABLE_FORMATS.has(parsed.format) && parsed.tables.length > 0) {
-    const built = buildTablesFromGrids(asset, parsed.tables);
+    const built = buildTablesFromGrids(asset, parsed.tables).map((t) => opts.executionId ? { ...t, executionId: opts.executionId } : t);
     if (built.length > 0) {
       next = { ...next, tables: [...next.tables, ...built] };
       tables = built.length;
     } else {
       unknowns.push({ code: "no_data_rows", message: "解析出网格但没有可核对的数据行（可能只有表头/空表）。原件已归档，不伪造数据行。" });
     }
-  } else if (asset.kind === "literature" && M_TEXT_FORMATS.has(parsed.format)) {
+  } else if (asset.kind === "literature" && M_TEXT_FORMATS.has(parsed.format) && !opts.paperId) {
     const text = parsedSummaryText(parsed);
     if (text) {
       const links = linkCardsToPaper(next, draftCards(asset.id, text));
@@ -321,7 +334,7 @@ export function importParsedFile(
     } else {
       unknowns.push({ code: "no_extractable_text", message: `未从 ${parsed.format} 提取到可用文本（状态：${parsed.status}）。原件已归档可回取，不伪造内容。` });
     }
-  } else if (asset.kind !== "protocol") {
+  } else if (asset.kind !== "protocol" && !opts.paperId) {
     // 类别与格式不匹配（如强制按测量导入 PDF）：归档原件但不产出业务对象，如实记明。
     unknowns.push({ code: "no_products", message: `格式 ${parsed.format} 未产出可用表格或文本（状态：${parsed.status}）。原件已归档。` });
   }

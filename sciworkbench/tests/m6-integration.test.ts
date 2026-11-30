@@ -122,7 +122,7 @@ test("M6 不支持的格式在落盘前拒绝；扫描 PDF 如实报 needs_ocr",
   });
 });
 
-test("M6 论文附件路径：带 paperId 上传 PDF → 建附件且卡片归属论文", async () => {
+test("M6 论文附件路径：带 paperId 上传 PDF → 建附件并保留原页，等待发起提取", async () => {
   await withApp(async (base) => {
     const paper = (await (await fetch(`${base}/api/papers`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -137,7 +137,7 @@ test("M6 论文附件路径：带 paperId 上传 PDF → 建附件且卡片归�
     const assetId = up.body.assetId as string;
     assert.ok(state.attachments.some((a) => a.assetId === assetId && a.paperId === paper.paperId), "建立论文正文附件");
     const cards = state.cards.filter((c) => c.assetId === assetId);
-    assert.ok(cards.length > 0 && cards.every((c) => c.paperId === paper.paperId), "卡片随附件归属论文");
+    assert.equal(cards.length, 0, "上传附件后等待用户发起提取");
   });
 });
 
@@ -171,7 +171,7 @@ test("M6 接线：方案二进制上传的 409 复用已有原件（与文本分
   const APP = readFileSync(join(HERE, "..", "public", "app.js"), "utf8");
   assert.match(
     APP,
-    /isBinaryDoc\(file\.name\)\)[\s\S]{0,400}?api\.importFile\([\s\S]{0,200}?kind: "protocol"[\s\S]{0,250}?existingAssetId/,
+    /isBinaryDoc\(file\.name\)[\s\S]{0,200}?api\.importFile\([\s\S]{0,100}?kind: "protocol"[\s\S]{0,1500}?existingAssetId/,
     "二进制方案分支须捕获 409 并复用 existingAssetId 继续解析（不得整段报错）",
   );
 });
