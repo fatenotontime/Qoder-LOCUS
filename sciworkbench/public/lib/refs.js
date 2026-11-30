@@ -71,7 +71,13 @@ export function refLabel(state, ref) {
       break;
     }
     case "table": label = `数据表 · ${state.tables.find((x) => x.id === ref.id)?.name ?? ref.id}${reconTag(state, "table", ref.id)}`; break;
-    case "card": { const c = state.cards.find((x) => x.id === ref.id); label = `知识卡 · ${c?.scope || Object.values(c?.extracted?.fields ?? {})[0] || ref.id}`; break; }
+    case "card": { const c = state.cards.find((x) => x.id === ref.id); label = `知识卡 · ${c?.scope || Object.values(c?.extracted?.fields ?? {})[0] || c?.rawText?.slice(0, 58) || "卡片缺失"}`; break; }
+    case "item": {
+      const env = state.knowledge?.items?.find((x) => x.id === ref.id);
+      const item = ref.revision && env?.revision !== ref.revision ? env?.history?.find((x) => x.revision === ref.revision) : env;
+      label = item?.payload?.text ? `知识项 · ${item.payload.text.slice(0, 58)}` : "知识项 · 该版本未找到";
+      break;
+    }
     case "asset": label = `原件 · ${state.assets.find((x) => x.id === ref.id)?.name ?? ref.id}`; break;
     case "subquestion": label = `子问题 · ${state.subquestions.find((x) => x.id === ref.id)?.question ?? ref.id}`; break;
     default: label = `${fmtKind(ref.kind)}:${ref.id}`;

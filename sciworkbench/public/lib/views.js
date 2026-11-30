@@ -9,15 +9,13 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const topicName = (state, id) => state.topics.find((t) => t.id === id)?.name;
 
 export const NAV_ITEMS = [
-  ["topic", "课题"], ["papers", "文献"], ["knowledge", "知识"],
-  ["protocol", "方案"], ["record", "记录"], ["analysis", "分析"], ["chat", "对话"],
-  ["library", "文献库"],
+  ["topic", "课题"], ["literature", "文献"], ["experiments", "实验"], ["analysis", "数据"], ["chat", "对话"],
 ];
 
 /** 书脊与封面共用的一字印。 */
 export const NAV_CHARS = {
-  topic: "课", papers: "文", knowledge: "知", protocol: "案",
-  record: "行", analysis: "析", chat: "谈", library: "库",
+  topic: "课", papers: "文", knowledge: "知", protocol: "案", sample: "样",
+  record: "行", analysis: "数", chat: "谈", library: "库", literature: "文", experiments: "实",
 };
 
 export function navChar(kind) { return NAV_CHARS[kind] ?? "课"; }
@@ -79,26 +77,20 @@ export function topicFlowHtml(state, ui) {
     ["chat", "谈", "对话", state.chats.filter((c) => c.topicId === t.id).length, "段"],
   ];
   const nextIdx = steps.findIndex(([, , , n]) => !n);
-  const html = steps.map(([k, char, label, n, unit, sub], i) => {
-    const hasData = n > 0;
-    return `<button class="goto flowstep ${hasData ? "hasdata" : ""} ${i === nextIdx ? "next" : ""}" data-goto="${k}" title="前往${label}">
-      <span class="flowdot" aria-hidden="true">${char}</span>
-      <span class="flowlabel">${label}</span>
-      <span class="flowcount"><b>${n}</b> ${unit}</span>
-      ${sub ? `<span class="flowsub">${esc(sub)}</span>` : ""}
-    </button>`;
-  }).join("");
-  return `<div class="flowcard">
-    <div class="flowhead"><span class="eyebrow">研究流程</span><span class="flowhint">每一步的产出都保留来源与版本，可回溯到原文或记录。</span></div>
-    <div class="flow">${html}</div>
+  const complete = steps.filter(([, , , n]) => n > 0).length;
+  return `<div class="flowcard" aria-label="研究进度">
+    <div class="flowhead"><span class="eyebrow">研究进度</span><span class="flowhint">${complete}/6 个环节已有记录</span></div>
+    <progress max="6" value="${complete}" aria-label="研究进度 ${complete}/6"></progress>
+    <p class="hint">文献 ${steps[0][3]} · 知识卡 ${cards.length} · 方案 ${steps[2][3]} · 执行 ${execs.length} · 分析 ${steps[4][3]} · 对话 ${steps[5][3]}</p>
   </div>`;
 }
 
-/** 书脊：七枚一字印，当前页朱砂底。collapsed 保留给旧调用方，书脊始终显示文字。 */
+/** 书脊保留文字标签与可访问导航，当前页用朱砂底标识。 */
 export function navHtml(ui, collapsed) {
+  const group = { papers: "literature", knowledge: "literature", library: "literature", protocol: "experiments", record: "experiments", sample: "experiments", database: "analysis" }[ui.nav] ?? ui.nav;
   return `<div class="navitems"${collapsed ? ' data-collapsed="1"' : ""}>${NAV_ITEMS.map(([k, label]) =>
-    `<button class="navitem ${k === ui.nav ? "active" : ""}" data-nav="${k}" title="${esc(label)}"${k === ui.nav ? ' aria-current="page"' : ""}>
-      <span class="navsigil" aria-hidden="true">${navChar(k)}</span><span class="navlabel">${esc(label)}</span>
+    `<button class="navitem ${k === group ? "active" : ""}" data-nav="${k}" title="${esc(label)}"${k === group ? ' aria-current="page"' : ""}>
+      <span class="navsigil" aria-hidden="true"><img src="/assets/paper/workbench/nav-${k}.webp" alt=""></span><span class="navlabel">${esc(label)}</span>
     </button>`).join("")}</div>`;
 }
 
@@ -211,20 +203,22 @@ export function topicTodosHtml(state, ui) {
 /** 课题首页的子问题块（列表＋新建）。 */
 export function subqBlockHtml(state, ui) {
   const list = state.subquestions.filter((s) => !ui.topicId || s.topicId === ui.topicId);
-  return `<details class="mini subqbox" open><summary>子问题（${list.length}）</summary>
+  return `<details class="mini subqbox"><summary>子问题（${list.length}）</summary>
     <ul class="subq">${list.length
       ? list.map((s) => `<li class="${s.kind}">${esc(s.question)} <span class="hint">${fmtEnum(s.kind)}</span></li>`).join("")
       : `<li class="hint">暂无子问题</li>`}</ul>
-    <input id="subq-q" placeholder="子问题" />
+    ${state.display?.readOnly ? "" : `<input id="subq-q" placeholder="子问题" />
     <select id="subq-kind"><option value="declared">已定</option><option value="exploratory">探索中</option></select>
-    <button id="subq-create">添加子问题</button></details>`;
+    <button id="subq-create">添加子问题</button>`}</details>`;
 }
 
 /** 首页「下一步」：只给一条建议（按当前进度）。 */
 export function nextStepHtml(state, ui) {
   const inTopic = (id) => (ui.topicId ? id === ui.topicId : true);
   const papers = state.papers.filter((p) => !p.topicIds.length || p.topicIds.some(inTopic));
-  const pending = state.cards.filter((c) => ["unreviewed", "need_info"].includes(c.audit) && !c.mechanical);
+  const paperIds = new Set(papers.map((p) => p.id));
+  const pending = state.cards.filter((c) => ["unreviewed", "need_info"].includes(c.audit) && !c.mechanical &&
+    (c.paperId ? paperIds.has(c.paperId) : inTopic(state.assets.find((a) => a.id === c.assetId)?.topicId)));
   const protos = state.protocols.filter((p) => inTopic(p.topicId));
   const prep = state.executions.filter((e) => (e.phase ?? "recording") === "preparing" && inTopic(e.topicId));
   const tasks = state.analysisTasks.filter((t) => inTopic(t.topicId));
@@ -236,7 +230,7 @@ export function nextStepHtml(state, ui) {
   else if (prep.length) { text = "确认执行准备稿快照"; goto = "record"; }
   else if (!tasks.length) { text = "建分析任务（选数据表）"; goto = "analysis"; }
   else { text = "撰写分析初稿"; goto = "analysis"; }
-  return `<div class="item nextstep"><div class="meta">下一步</div><p>${esc(text)}</p><button class="goto" data-goto="${goto}">去这里</button></div>`;
+  return `<div class="item nextstep"><div class="meta">下一步</div><button class="goto primary" data-goto="${goto}">${esc(text)} →</button></div>`;
 }
 
 export { esc, fmtVersion, fmtTime, fmtEnum, fmtNameOnce };

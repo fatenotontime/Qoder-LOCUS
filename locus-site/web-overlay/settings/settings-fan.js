@@ -23,7 +23,7 @@ const DEFAULT_CONFIG = {
   beforeOpen: null, // () => void，用于先关闭卷目抽屉等
 };
 
-const G = { P: { x: 40, y: 720 }, N: 11, T0: 6, T1: 88, R: 712, R_SILK: 640, R_IN: 165, BOX: 760 };
+const G = { P: { x: 92, y: 708 }, N: 15, T0: 2.5, T1: 97.5, R: 690, R_SILK: 676, R_IN: 149, BOX: 800 };
 const rad = (d) => (d * Math.PI) / 180;
 const pt = (deg, r) => ({
   x: +(G.P.x + r * Math.cos(rad(deg))).toFixed(2),
@@ -31,12 +31,12 @@ const pt = (deg, r) => ({
 });
 const ribDeg = (i) => G.T0 + ((G.T1 - G.T0) * i) / (G.N - 1);
 const TABS = [
-  ["appearance", "外观", 8],
-  ["models", "模型", 5],
-  ["about", "关于", 2],
+  ["appearance", "外观"],
+  ["models", "模型配置"],
+  ["about", "关于"],
 ];
 
-const state = { open: false, closing: false, timer: 0, lastFocus: null, tab: "appearance" };
+const state = { open: false, closing: false, timer: 0, lastFocus: null, tab: "appearance", modelDirty: false, providerBase: "" };
 let cfg = { ...DEFAULT_CONFIG };
 let aside = null;
 let scrim = null;
@@ -117,21 +117,9 @@ function syncAbout() {
   const commit = info.commit ? ` · ${String(info.commit).slice(0, 7)}` : "";
   el.textContent = info.version ? info.version + commit : "—";
 }
-// 只读：优先显式注入，其次镜像已有的 AI 状态文本；绝不请求后端。
-function modelStatusText() {
-  if (typeof window.__LOCUS_MODEL_STATUS__ === "string" && window.__LOCUS_MODEL_STATUS__) {
-    return window.__LOCUS_MODEL_STATUS__;
-  }
-  const chip = document.querySelector("#ai-chip-text")?.textContent?.trim();
-  if (chip && chip !== "AI 读取中" && chip !== "AI 状态未知") return chip;
-  const st = document.querySelector("#ai-state")?.textContent?.trim();
-  if (st && st !== "读取中…") return st;
-  return "状态未提供";
-}
 function syncModelStatus() {
-  if (!aside) return;
-  const el = aside.querySelector("[data-model-status]");
-  if (el) el.textContent = "模型 · " + modelStatusText();
+  const el = aside?.querySelector("[data-model-status]");
+  if (el) el.textContent = window.__LOCUS_MODEL_STATUS__ || "正在读取模型状态…";
 }
 
 // ── 主题门控：展示模式 vs 常规模式 ───────────────────────
@@ -139,6 +127,12 @@ function syncModelStatus() {
 function isDisplayMode() {
   const d = window.__LOCUS_DISPLAY__;
   return !!d && typeof d === "object";
+}
+const isManagedModel = () => window.__LOCUS_SITE_PROXY__ === true;
+function modelPanelHtml() {
+  if (isManagedModel()) return '<p class="fan-note">本站使用服务端模型设置。</p><p class="fan-note-strong" data-model-status></p>';
+  if (isDisplayMode()) return '<p class="fan-note-strong" data-model-status></p>';
+  return "";
 }
 function shouldForcePaper() {
   if (cfg.forcePaper === true) return true; // 显式强制（开发/预览可用）
@@ -153,7 +147,7 @@ function applyDisplayTheme() {
   document.body?.classList.remove("theme-tech");
 }
 
-// ── 折扇几何（箱体 760） ─────────────────────────────────
+// ── 折扇几何（箱体 800） ─────────────────────────────────
 const FAN_GLYPH_SVG =
   '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true" focusable="false">' +
   '<path d="M2.2 14 L13.6 9.6 M2.2 14 L10.2 3.4 M2.2 14 L3.4 2.6 M13.6 9.6 A11.6 11.6 0 0 0 10.2 3.4 M10.2 3.4 A11.6 11.6 0 0 0 3.4 2.6" stroke-width="1.2"/>' +
@@ -161,48 +155,62 @@ const FAN_GLYPH_SVG =
 
 function fanShellHtml() {
   return `
-  <svg class="fan-art" viewBox="0 0 760 760" aria-hidden="true" focusable="false">
-    <defs>
-      <linearGradient id="locus-fan-rib-grad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" class="rib-a"/><stop offset="1" class="rib-b"/>
-      </linearGradient>
-    </defs>
-    <g class="fan-ribs" data-fan-ribs></g>
-    <g class="fan-rivet"><circle class="ring" cx="40" cy="720" r="10"/><circle class="core" cx="40" cy="720" r="5.5"/></g>
-  </svg>
-  <svg class="fan-silk-svg fan-art" viewBox="0 0 760 760" aria-hidden="true" focusable="false">
-    <defs>
-      <radialGradient id="locus-fan-silk-grad" gradientUnits="userSpaceOnUse" cx="40" cy="720" r="640">
-        <stop offset=".22" class="silk-b"/><stop offset="1" class="silk-a"/>
-      </radialGradient>
-      <pattern id="locus-fan-silk-grain" width="14" height="14" patternUnits="userSpaceOnUse">
-        <path d="M0 0H14" stroke="var(--fan-silk-grain)" stroke-width="1"/>
-      </pattern>
-    </defs>
-    <g class="fan-silk" data-fan-silk></g>
-  </svg>
+  <div class="fan-art-wrap">
+    <svg class="fan-art fan-ribs-svg" viewBox="0 0 800 800" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="locus-fan-rib-grad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" class="rib-a"/><stop offset="1" class="rib-b"/>
+        </linearGradient>
+      </defs>
+      <g class="fan-ribs" data-fan-ribs></g>
+      <g class="fan-rivet"><circle class="ring" cx="92" cy="708" r="8.5"/><circle class="core" cx="92" cy="708" r="4.4"/></g>
+    </svg>
+    <svg class="fan-silk-svg fan-art" viewBox="0 0 800 800" aria-hidden="true" focusable="false">
+      <defs>
+        <radialGradient id="locus-fan-silk-grad" gradientUnits="userSpaceOnUse" cx="92" cy="708" r="676">
+          <stop offset=".22" class="silk-b"/><stop offset="1" class="silk-a"/>
+        </radialGradient>
+        <radialGradient id="locus-fan-ink-wash" cx="50%" cy="50%" r="50%">
+          <stop offset="0" class="ink-a"/><stop offset="1" class="ink-b"/>
+        </radialGradient>
+        <filter id="locus-fan-fiber" x="-10%" y="-10%" width="120%" height="120%">
+          <feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="2" seed="9" result="noise"/>
+          <feColorMatrix in="noise" type="saturate" values="0" result="mono"/>
+          <feComponentTransfer in="mono" result="faint"><feFuncA type="linear" slope=".055"/></feComponentTransfer>
+          <feComposite in="faint" in2="SourceGraphic" operator="in" result="grain"/>
+          <feBlend in="SourceGraphic" in2="grain" mode="multiply"/>
+        </filter>
+        <filter id="locus-fan-fold-soft" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="1.25"/>
+        </filter>
+        <clipPath id="locus-fan-silk-clip"><path data-fan-clip/></clipPath>
+      </defs>
+      <g class="fan-silk" data-fan-silk></g>
+    </svg>
+  </div>
   <div class="fan-ui">
-    <nav class="fan-tabs" aria-label="设置分区" data-fan-tabs></nav>
     <section class="fan-content">
-      <div class="fan-head">
+      <div class="fan-head" data-layout-y="555">
         <strong class="fan-title" id="settings-fan-title">设置</strong>
-        <button class="fan-close" type="button" data-fan-close aria-label="合拢设置">合拢 ✕</button>
+        <button class="fan-close" type="button" data-fan-close aria-label="合拢设置">合拢</button>
       </div>
-      <div class="sheet-tabs" data-sheet-tabs></div>
+      <nav class="fan-tabs" aria-label="设置分区" data-layout-y="510">
+        ${TABS.map(([key, label]) => `<button type="button" data-fan-tab="${key}">${label}</button>`).join("")}
+      </nav>
       <div class="fan-body">
         <section class="fan-panel" data-fan-panel="appearance">
-          <div class="fan-field">
+          <div class="fan-field" data-layout-row>
             <span class="fan-label">动画效果<span class="f-hint" data-motion-hint>跟随系统</span></span>
             <button class="switch" type="button" role="switch" aria-checked="true" aria-label="动画效果" data-motion-switch></button>
           </div>
-          <div class="fan-field">
+          <div class="fan-field" data-layout-row>
             <span class="fan-label">疏密</span>
             <span class="seg" data-density-seg>
               <button type="button" data-v="loose">宽松</button>
               <button type="button" data-v="compact">紧凑</button>
             </span>
           </div>
-          <div class="fan-field">
+          <div class="fan-field" data-layout-row>
             <span class="fan-label">字号</span>
             <span class="seg" data-fontsize-seg>
               <button type="button" data-v="sm">小</button>
@@ -211,19 +219,17 @@ function fanShellHtml() {
             </span>
           </div>
         </section>
-        <section class="fan-panel" data-fan-panel="models" hidden>
-          <p class="fan-note" data-model-status>模型 · 状态未提供</p>
-          <p class="fan-note-strong">结果为预生成</p>
-          <p class="fan-note">公开版不连模型</p>
-        </section>
+        <section class="fan-panel" data-fan-panel="models" hidden>${modelPanelHtml()}</section>
         <section class="fan-panel" data-fan-panel="about" hidden>
-          <dl class="kv">
-            <dt>名称</dt><dd>LOCUS · 科研上下文工作台</dd>
-            <dt>版本</dt><dd data-build-version>—</dd>
-            <dt>数据</dt><dd>预生成 · 只读</dd>
-          </dl>
+          <div class="fan-about-info" data-layout-y="350"><span>版本</span><strong data-build-version>—</strong></div>
+          <div class="fan-about-info" data-layout-y="305"><span>数据</span><strong>${isDisplayMode() ? "预生成 · 只读" : "当前工作区"}</strong></div>
+          <div class="fan-field" data-layout-row>
+            <span class="fan-label">构建信息</span>
+            <button class="fan-text-button" type="button" data-copy-build>复制</button>
+          </div>
         </section>
       </div>
+      <button class="fan-seal" type="button" data-fan-save aria-label="保存并合拢">保存</button>
     </section>
   </div>`;
 }
@@ -233,49 +239,171 @@ function buildFanArt() {
   ribs.innerHTML = Array.from({ length: G.N }, (_, i) => {
     const d = ribDeg(i);
     const guard = i === 0 || i === G.N - 1;
-    const a = guard ? 3.4 : 2.2;
-    const b = guard ? 6.2 : 4.2;
-    const tip = pt(d, G.R);
-    const inn = pt(d, 18);
+    const r = guard ? G.R_SILK - 3 : G.R_SILK - 10;
+    const b = guard ? 5.4 : 1.45;
+    const tip = pt(d, r);
+    const inn = pt(d, 12);
     const nx = Math.sin(rad(d));
     const ny = Math.cos(rad(d));
     const tl = { x: tip.x + nx * b, y: tip.y + ny * b };
     const tr = { x: tip.x - nx * b, y: tip.y - ny * b };
-    const il = { x: inn.x + nx * a, y: inn.y + ny * a };
-    const ir = { x: inn.x - nx * a, y: inn.y - ny * a };
-    const rank = G.N - 1 - i; // 最右骨先动，依次带出
-    const hi0 = pt(d, 34);
-    const hi1 = pt(d, G.R - 8);
-    return `<g class="fan-rib" style="--fold:${(-(G.T1 - d)).toFixed(1)}deg;--k:${rank}">` +
+    const il = { x: inn.x + nx * 1.1, y: inn.y + ny * 1.1 };
+    const ir = { x: inn.x - nx * 1.1, y: inn.y - ny * 1.1 };
+    const rank = G.N - 1 - i;
+    return `<g class="fan-rib${guard ? " is-guard" : ""}" style="--fold:${(-(G.T1 - d)).toFixed(1)}deg;--k:${rank}">` +
       `<path class="rib-blade" d="M${il.x},${il.y} L${tl.x},${tl.y} L${tr.x},${tr.y} L${ir.x},${ir.y} Z"/>` +
-      `<path class="rib-hi" d="M${hi0.x},${hi0.y} L${hi1.x},${hi1.y}" transform="translate(${(nx * -0.9).toFixed(2)},${(ny * -0.9).toFixed(2)})"/></g>`;
+      `<path class="rib-hi" d="M${pt(d, 24).x},${pt(d, 24).y} L${pt(d, r - 5).x},${pt(d, r - 5).y}"/></g>`;
   }).join("");
 
+  const silk = aside.querySelector("[data-fan-silk]");
   const a = pt(G.T0, G.R_SILK);
   const b = pt(G.T1, G.R_SILK);
   const c = pt(G.T1, G.R_IN);
   const e = pt(G.T0, G.R_IN);
   const ring = `M${e.x},${e.y} L${a.x},${a.y} A${G.R_SILK},${G.R_SILK} 0 0 0 ${b.x},${b.y} L${c.x},${c.y} A${G.R_IN},${G.R_IN} 0 0 1 ${e.x},${e.y} Z`;
-  const folds = Array.from({ length: G.N - 2 }, (_, k) => {
-    const d = ribDeg(k + 1);
-    const p = pt(d, G.R_IN);
-    const q = pt(d, G.R_SILK);
-    return p.x + "," + p.y + " L" + q.x + "," + q.y;
-  }).join(" M");
-  aside.querySelector("[data-fan-silk]").innerHTML =
-    `<path class="silk" d="${ring}"/><path class="grain" d="${ring}"/>` +
-    `<path class="edge" d="M${a.x},${a.y} A${G.R_SILK},${G.R_SILK} 0 0 0 ${b.x},${b.y}"/>` +
-    `<path class="fold" d="M${folds}"/>` +
-    `<path class="edge2" d="M${e.x},${e.y} A${G.R_IN},${G.R_IN} 0 0 1 ${c.x},${c.y}"/>`;
+  aside.querySelector("[data-fan-clip]").setAttribute("d", ring);
 
-  // 题签落在第 8 / 5 / 2 根骨的裸露段（r≈125），阶梯斜排
-  aside.querySelector("[data-fan-tabs]").innerHTML = TABS.map(([k, l, i]) => {
-    const p = pt(ribDeg(i), 125);
-    return `<button class="fan-tab" type="button" data-fan-tab="${k}" style="left:${((p.x / G.BOX) * 100).toFixed(2)}%;top:${((p.y / G.BOX) * 100).toFixed(2)}%">${l}</button>`;
+  const panels = Array.from({ length: G.N - 1 }, (_, i) => {
+    const d0 = ribDeg(i);
+    const d1 = ribDeg(i + 1);
+    const o0 = pt(d0, G.R_SILK);
+    const o1 = pt(d1, G.R_SILK);
+    const n0 = pt(d0, G.R_IN);
+    const n1 = pt(d1, G.R_IN);
+    const d = `M${n0.x},${n0.y} L${o0.x},${o0.y} A${G.R_SILK},${G.R_SILK} 0 0 0 ${o1.x},${o1.y} L${n1.x},${n1.y} A${G.R_IN},${G.R_IN} 0 0 1 ${n0.x},${n0.y} Z`;
+    return `<path class="silk-panel${i % 2 ? " is-dark" : ""}" d="${d}"/>`;
   }).join("");
-  aside.querySelector("[data-sheet-tabs]").innerHTML = TABS.map(
-    ([k, l]) => `<button type="button" data-fan-tab="${k}">${l}</button>`
+  const folds = Array.from({ length: G.N }, (_, i) => {
+    const d = ribDeg(i);
+    return `M${pt(d, G.R_IN).x},${pt(d, G.R_IN).y} L${pt(d, G.R_SILK - 4).x},${pt(d, G.R_SILK - 4).y}`;
+  }).join(" ");
+  const wash = pt(16, G.R_SILK - 26);
+  const guards = [G.T0, G.T1].map((d) =>
+    `<path class="guard-edge" d="M${pt(d, G.R_IN).x},${pt(d, G.R_IN).y} L${pt(d, G.R_SILK - 3).x},${pt(d, G.R_SILK - 3).y}"/>`
   ).join("");
+  silk.innerHTML =
+    `<path class="silk" d="${ring}"/>` +
+    panels +
+    `<path class="fiber" d="${ring}" filter="url(#locus-fan-fiber)"/>` +
+    `<path class="fold-soft" d="${folds}" filter="url(#locus-fan-fold-soft)"/>` +
+    `<path class="fold-line" d="${folds}"/>` +
+    `<path class="edge" d="M${a.x},${a.y} A${G.R_SILK},${G.R_SILK} 0 0 0 ${b.x},${b.y}"/>` +
+    `<path class="edge2" d="M${e.x},${e.y} A${G.R_IN},${G.R_IN} 0 0 1 ${c.x},${c.y}"/>` +
+    guards +
+    `<g clip-path="url(#locus-fan-silk-clip)"><ellipse class="ink-wash" cx="${wash.x}" cy="${wash.y}" rx="126" ry="42" transform="rotate(-12 ${wash.x} ${wash.y})" fill="url(#locus-fan-ink-wash)"/></g>`;
+}
+
+function enhanceModelFields() {
+  const config = aside?.querySelector("#aiconfig");
+  if (!config) return;
+  const base = config.querySelector("#ai-base");
+  config.querySelectorAll(":scope > label").forEach((label) => {
+    const input = label.querySelector("input");
+    if (!input) return;
+    const text = [...label.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+    const span = document.createElement("span");
+    span.className = "fan-label";
+    span.textContent = text?.textContent.trim() || "";
+    label.textContent = "";
+    label.className = "fan-field";
+    label.dataset.layoutRow = "";
+    label.append(span, input);
+  });
+
+  const provider = document.createElement("label");
+  provider.className = "fan-field";
+  provider.dataset.layoutRow = "";
+  provider.innerHTML = `<span class="fan-label">服务商</span><select id="ai-provider" aria-label="模型服务商">
+    <option value="openai">OpenAI 兼容</option>
+    <option value="deepseek">DeepSeek</option>
+    <option value="qwen">通义千问</option>
+    <option value="custom">自定义</option>
+  </select>`;
+  config.prepend(provider);
+
+  const temperature = document.createElement("label");
+  temperature.className = "fan-field";
+  temperature.dataset.layoutRow = "";
+  temperature.innerHTML = `<span class="fan-label">温度<span class="f-hint">接口固定 0</span></span><span class="fan-range"><input id="ai-temperature" type="range" min="0" max="1" step="0.1" value="0" disabled aria-label="温度，当前接口固定为零"/><output>0</output></span>`;
+  config.querySelector(".model-settings-actions")?.before(temperature);
+
+  state.providerBase = base?.value || "";
+  provider.querySelector("select").addEventListener("change", (ev) => {
+    const option = ev.currentTarget.selectedOptions[0];
+    const next = option?.dataset.base || "";
+    if (base && next && (!base.value || base.value === state.providerBase)) {
+      base.value = next;
+      state.modelDirty = true;
+    }
+    state.providerBase = next || base?.value || "";
+  });
+  const optionBases = {
+    openai: "https://api.openai.com/v1",
+    deepseek: "https://api.deepseek.com/v1",
+    qwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  };
+  Object.entries(optionBases).forEach(([key, url]) => {
+    provider.querySelector(`option[value="${key}"]`).dataset.base = url;
+  });
+  if (base?.value) {
+    const matched = Object.entries(optionBases).find(([, url]) => url === base.value);
+    provider.querySelector("select").value = matched?.[0] || "custom";
+  }
+  config.addEventListener("input", (ev) => {
+    if (ev.target.matches("input, select") && !ev.target.disabled) state.modelDirty = true;
+  });
+  config.addEventListener("change", (ev) => {
+    if (ev.target.matches("input, select") && !ev.target.disabled) state.modelDirty = true;
+  });
+}
+
+function rowBounds(y) {
+  const models = state.tab === "models";
+  const radius = G.R_SILK * (models ? 1.045 : 1);
+  const alpha = rad(models ? 5.5 : 7.5);
+  const inner = y < G.R_IN ? Math.sqrt(Math.max(0, G.R_IN * G.R_IN - y * y)) : 0;
+  const left = Math.max(y * Math.tan(alpha), inner);
+  const right = Math.sqrt(Math.max(0, radius * radius - y * y)) - 24;
+  return { left: G.P.x + left, top: G.P.y - y, width: Math.max(80, right - left) };
+}
+
+function placeLayout(el, y, height = 32, widthScale = 1) {
+  if (!el) return;
+  const b = rowBounds(y);
+  el.style.left = `${((b.left / G.BOX) * 100).toFixed(3)}%`;
+  el.style.top = `${(((b.top - height / 2) / G.BOX) * 100).toFixed(3)}%`;
+  el.style.width = `${((b.width * widthScale / G.BOX) * 100).toFixed(3)}%`;
+  el.style.height = `${height}px`;
+}
+
+function layoutFanContent() {
+  if (!aside) return;
+  aside.querySelectorAll("[data-layout-y]").forEach((el) => placeLayout(el, Number(el.dataset.layoutY), el.classList.contains("fan-head") ? 38 : 32));
+  const panel = aside.querySelector(`[data-fan-panel="${state.tab}"]`);
+  panel?.querySelectorAll("[data-layout-row]").forEach((row, i) => placeLayout(row, 455 - i * 44, 32));
+  const seal = aside.querySelector("[data-fan-save]");
+  placeLayout(seal, 190, 34);
+  if (seal) {
+    const b = rowBounds(190);
+    seal.style.left = `${(((b.left + b.width - 38) / G.BOX) * 100).toFixed(3)}%`;
+    seal.style.width = "38px";
+  }
+  const actions = aside.querySelector(".model-settings-actions");
+  placeLayout(actions, 190, 32, .58);
+  const message = aside.querySelector("#ai-msg");
+  placeLayout(message, 158, 18, .86);
+  if (!aside.querySelector("#aiconfig")) {
+    aside.querySelectorAll('[data-fan-panel="models"] .fan-note, [data-fan-panel="models"] .fan-note-strong').forEach((el, i) => placeLayout(el, 455 - i * 48, 28));
+  }
+}
+
+function flushEditing() {
+  const active = document.activeElement;
+  if (aside?.contains(active) && active?.matches?.("input, select, textarea")) active.blur();
+  if (!state.modelDirty) return;
+  state.modelDirty = false;
+  const save = aside?.querySelector("#ai-save");
+  if (save && !save.disabled) save.click();
 }
 
 function setTab(tab) {
@@ -283,12 +411,14 @@ function setTab(tab) {
   const known = TABS.some(([k]) => k === tab);
   const t = known ? tab : "appearance";
   state.tab = t;
+  aside.dataset.tab = t;
   aside.querySelectorAll("[data-fan-tab]").forEach((b) => {
     b.setAttribute("aria-current", b.dataset.fanTab === t ? "true" : "false");
   });
   aside.querySelectorAll(".fan-panel").forEach((p) => {
     p.hidden = p.dataset.fanPanel !== t;
   });
+  layoutFanContent();
   if (t === "models") syncModelStatus();
   if (t === "about") syncAbout();
 }
@@ -303,9 +433,12 @@ function pinToGlyph() {
     px = r.left + r.width / 2;
     py = window.innerHeight - (r.top + r.height / 2);
   }
+  const minFanX = Math.min(pt(G.T0, G.R_SILK).x, pt(G.T1, G.R_SILK).x);
+  px = Math.max(px, 112);
+  const maxByLeft = ((px - 8) * G.BOX) / (G.P.x - minFanX);
   const S = Math.max(
     240,
-    Math.min(window.innerHeight, 900, (window.innerWidth - 8 - px) / (1 - 40 / 760))
+    Math.min(window.innerHeight, 900, maxByLeft, (window.innerWidth - 8 - px) / (1 - G.P.x / G.BOX))
   );
   aside.style.setProperty("--px", px.toFixed(1) + "px");
   aside.style.setProperty("--py", py.toFixed(1) + "px");
@@ -316,7 +449,7 @@ function pinToGlyph() {
 // ── 开合 ─────────────────────────────────────────────────
 function activeTabButton() {
   const all = [...aside.querySelectorAll(`[data-fan-tab="${state.tab}"]`)];
-  return all.find((b) => b.getClientRects().length) || all[0] || aside;
+  return all[0] || aside;
 }
 function setEntriesExpanded(v) {
   const targets = [entry, document.querySelector("#settings-open")].filter(Boolean);
@@ -382,13 +515,14 @@ function finishClose() {
 }
 function close() {
   if (!aside || aside.hidden) return;
+  flushEditing();
   state.open = false;
   state.closing = true;
   aside.classList.remove("is-open");
   aside.dataset.closing = "true";
   scrim?.classList.remove("is-on");
   setEntriesExpanded(false);
-  const delay = isReduced() ? 0 : 380;
+  const delay = isReduced() ? 0 : 420;
   if (!delay) { finishClose(); return; }
   state.timer = setTimeout(finishClose, delay);
 }
@@ -448,6 +582,25 @@ function onClick(ev) {
   const t = ev.target;
   if (!t?.closest) return;
   if (t.closest("[data-fan-close]")) { ev.preventDefault(); close(); return; }
+  if (t.closest("[data-fan-save]")) {
+    ev.preventDefault();
+    flushEditing();
+    if (state.tab === "models" && aside.querySelector("#ai-save")) {
+      window.setTimeout(close, 260);
+    } else close();
+    return;
+  }
+  if (t.closest("[data-copy-build]")) {
+    ev.preventDefault();
+    const text = aside.querySelector("[data-build-version]")?.textContent || "LOCUS";
+    navigator.clipboard?.writeText?.(text).then(() => {
+      const b = t.closest("[data-copy-build]");
+      const old = b.textContent;
+      b.textContent = "已复制";
+      window.setTimeout(() => { if (b.isConnected) b.textContent = old; }, 1200);
+    }).catch(() => {});
+    return;
+  }
   const tabBtn = t.closest("[data-fan-tab]");
   if (tabBtn && aside?.contains(tabBtn)) { ev.preventDefault(); setTab(tabBtn.dataset.fanTab); return; }
   if (aside?.contains(t)) {
@@ -473,7 +626,7 @@ function onClick(ev) {
     return;
   }
   const navEntry = t.closest("[data-open-settings]");
-  if (navEntry) { ev.preventDefault(); open("models"); return; }
+  if (navEntry) { ev.preventDefault(); open(); return; }
   if (entry && (t === entry || entry.contains(t))) { ev.preventDefault(); toggle("appearance"); return; }
 }
 
@@ -490,7 +643,10 @@ function onKeydown(ev) {
 }
 
 function onResize() {
-  if (aside && !aside.hidden) pinToGlyph();
+  if (aside && !aside.hidden) {
+    pinToGlyph();
+    layoutFanContent();
+  }
 }
 
 function bootstrap(options) {
@@ -514,6 +670,12 @@ function bootstrap(options) {
   aside.setAttribute("aria-labelledby", "settings-fan-title");
   aside.setAttribute("tabindex", "-1");
   aside.innerHTML = fanShellHtml();
+  const modelFields = document.getElementById("model-settings-fields");
+  if (isDisplayMode() || isManagedModel()) modelFields?.remove();
+  else if (modelFields) {
+    aside.querySelector('[data-fan-panel="models"]').append(modelFields);
+    modelFields.hidden = false;
+  }
 
   scrim = document.createElement("div");
   scrim.className = "settings-fan-scrim";
@@ -524,6 +686,7 @@ function bootstrap(options) {
   document.body.appendChild(aside);
 
   buildFanArt();
+  enhanceModelFields();
   mountEntry(findEntry());
   setTab(cfg.defaultTab);
   syncAppearanceUi();

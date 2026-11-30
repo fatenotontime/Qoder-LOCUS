@@ -68,3 +68,21 @@ LOCUS_DATA=<持久盘>/state.json
 
 - 凭据只存 Site Secrets 与后端受限配置；不进浏览器/源码/报告/日志。
 - 浏览器与上传内容不能指定后端访问本机/私网/任意上游（后端只认固定 `BACKEND_BASE_URL`，函数仅转发 `/api/*` 白名单）。
+
+## 在 Site 内启用模型调用
+
+用 `node build-web.mjs "../sciworkbench/public" "web" --mode=public --site-ai` 生成展示版。通过 Qoder Sites 准备现有站点的新部署，选择 `webDirectory=web`、`functionDirectory=functions`、`spa=false`，包含单函数 `app`。在 Site 环境变量面板填入下列 Secrets，并在预览中先验收：
+
+| Secret | 用途 |
+|---|---|
+| `LOCUS_AI_BASE_URL` | iflink 或 Bohrium 提供的 HTTPS OpenAI 兼容基地址，如 `https://token.iflink.tech/v1` |
+| `LOCUS_AI_MODEL` | 所选网关的实际模型名 |
+| `LOCUS_AI_KEY` | 供应商 Key，只进入 Site 服务端 |
+| `LOCUS_SITE_AI_DEMO` | 设为 `1`，打开公开样本的固定问题入口 |
+| `LOCUS_AI_PROXY_TOKEN` | 可选。长随机串，允许独立 Node 走 Site 的模型代理 |
+
+公开样本的 AI 请求走 `/functions/v1/app/site-ai/demo`，只接受三个预设问题 ID。未启动独立 ECS 时仍可回答。公开会产生供应商用量，使用有限额的专用 Key。函数的冷却和缓存按实例生效，供应商配额才可限制整站总量。展示模型未启用或请求失败时，原有的预存对话仍可查看。
+
+启用 Node 工作流时，令 Node 的 `LOCUS_AI_BASE_URL` 指向 `https://<Site 域名>/functions/v1/app/model/v1`，`LOCUS_AI_MODEL` 与 Site 一致，`LOCUS_AI_KEY` 填上述代理令牌。现有解析、OCR、推荐和对话可继续复用 Node 的任务与审计，供应商 Key 保存在 Site。保留 `BACKEND_BASE_URL` 和 `SITE_SERVER_TOKEN` 用于浏览器到 Node 的业务 API，直接使用公开样本 AI 时这两个值可省略。
+
+快速验证：部署预览请求 `GET /functions/v1/app/site-ai/status` 获得 `configured: true`，打开公开样本的「对话」并点一次「提问」，页面应标注「模型刚生成的回答」。匿名访问代理 `/functions/v1/app/model/v1/models` 应返回 401。

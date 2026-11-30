@@ -21,7 +21,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var overlay = $("overlay"), stage = $("stage");
-  var uiBrand = document.getElementById("theme-seal");
+  var uiBrand = document.getElementById("brand-seal");
   var el = {
     closed: $("scroll-closed"), scrollMain: $("scroll-main"),
     paper: $("paper"), paperInner: $("paper-inner"), scrollShadow: $("scroll-shadow"),

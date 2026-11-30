@@ -11,7 +11,7 @@
  *   snapshot/manifest.json     版本、原件清单与 SHA-256
  *   SHA256SUMS.txt             ZIP 校验值
  *
- * 本模块只做**结构搬运**：不新增事实、不改数值、不补来源；缺文件直接报错。
+ * 本模块装载原始快照和独立展示产物。主状态缺失时报错，附加产物按页面降级。
  */
 import { DemoMissingError } from "./snapshot-adapter.js";
 
@@ -33,12 +33,12 @@ export async function loadASnapshot({ baseUrl = "../demo-data", fetch: fetchImpl
   const [state, knowledge, contextMap, references, aiProducts, nextSteps, manifest, sums, figures, chain90] = await Promise.all([
     getJson("snapshot/state.json"),
     getJson("snapshot/knowledge.json"),
-    getJson("snapshot/context-map.json"),
-    getJson("snapshot/references.json"),
-    getJson("snapshot/ai-products.json"),
-    getJson("snapshot/next-steps.json"),
+    getJsonOpt("snapshot/context-map.json"),
+    getJsonOpt("snapshot/references.json"),
+    getJsonOpt("snapshot/ai-products.json"),
+    getJsonOpt("snapshot/next-steps.json"),
     getJson("snapshot/manifest.json"),
-    getText("SHA256SUMS.txt"),
+    getText("SHA256SUMS.txt").catch(() => ""),
     // 图形与贯通链为可选展示增量：缺文件不阻断工作台启动（对应区域显示加载失败与重试）。
     getJsonOpt("snapshot/figures.json"),
     getJsonOpt("snapshot/chain-90d.json"),

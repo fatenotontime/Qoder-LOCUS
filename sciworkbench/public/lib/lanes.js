@@ -35,9 +35,29 @@ export function computeLanes(steps) {
   };
 }
 
-/** 时间标记：精确 t≈X；含未知前缀则为下界 t≥X。 */
+/** 实验图的紧凑时长显示。换单位不改方案里的 durationMin。 */
+export function formatDiagramDuration(minutes, lowerBound = false) {
+  if (!Number.isFinite(minutes) || minutes < 0) return "时长未知";
+  if (minutes === 0) return "0min";
+  const milliseconds = minutes * 60_000;
+  if (!Number.isSafeInteger(Math.round(milliseconds))) return `${minutes.toExponential(2)}min`;
+  if (milliseconds < 1_000) {
+    const ms = lowerBound ? Math.floor(milliseconds + 1e-5) : Math.round(milliseconds);
+    if (ms < 1) return lowerBound ? "0ms" : "<1ms";
+    return ms === 1000 ? "1s" : `${ms}ms`;
+  }
+  // 保留下界口径，微小容差仅用于吸收分钟换秒的浮点误差。
+  const ticks = lowerBound ? Math.floor(milliseconds / 10 + 1e-6) : Math.round(milliseconds / 10);
+  if (ticks % 8_640_000 === 0) return `${ticks / 8_640_000} 天`;
+  const wholeMinutes = Math.floor(ticks / 6_000);
+  const remainder = (ticks % 6_000) / 100;
+  if (!wholeMinutes) return `${remainder}s`;
+  return remainder ? `${wholeMinutes}min ${remainder}s` : `${wholeMinutes}min`;
+}
+
+/** 前序有未知时长时，以 t≥ 标识当前节点的时间下界。 */
 export function timeLabel(offset, approx) {
-  return `${approx ? "t≥" : "t≈"}${offset}min`;
+  return `${approx ? "t≥" : "t≈"}${formatDiagramDuration(offset, approx)}`;
 }
 
 /** 时长来源（四类）：规定/计算/估计/未知；旧数据按 estimated/durationMin 推导。 */

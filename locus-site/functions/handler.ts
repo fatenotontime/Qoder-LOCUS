@@ -9,6 +9,8 @@
 // 服务端凭据仅经 x-locus-site-token 头注入（来自服务端环境，不来自客户端）；透传 Cookie（会话隔离依赖）。
 // 自包含无依赖；入口见 index.ts（Deno.serve(handler)）。
 
+import { siteAi } from "./site-ai.ts";
+
 const BACKEND = (Deno.env.get("BACKEND_BASE_URL") ?? "").replace(/\/+$/, "");
 const TOKEN = Deno.env.get("SITE_SERVER_TOKEN") ?? "";
 const MAX_BODY = 60 * 1024 * 1024; // 60MB（上传经 base64 JSON 通道）
@@ -19,7 +21,7 @@ type Rule = { m: "GET" | "POST"; re: RegExp };
 const RULES: Rule[] = [
   // 只读 / 溯源
   { m: "GET", re: /^\/api\/state$/ },
-  { m: "GET", re: /^\/api\/ai\/status$/ },
+  { m: "GET", re: /^\/api\/ai\/(?:status|tasks)$/ },
   { m: "GET", re: /^\/api\/jobs\/[^/]+$/ },
   { m: "GET", re: /^\/api\/source\/[^/]+$/ },
   { m: "GET", re: /^\/api\/originals\/[^/]+$/ },
@@ -30,6 +32,7 @@ const RULES: Rule[] = [
   { m: "GET", re: /^\/api\/templates\/[^/]+\/check$/ },
   { m: "GET", re: /^\/api\/analysis\/map$/ },
   { m: "GET", re: /^\/api\/analysis\/tasks\/[^/]+\/map$/ },
+  { m: "GET", re: /^\/api\/analysis\/tasks\/[^/]+\/kernel\/[^/]+\/script$/ },
   // 知识命名空间（只读）
   { m: "GET", re: /^\/api\/knowledge\/container$/ },
   { m: "GET", re: /^\/api\/knowledge\/view$/ },
@@ -46,6 +49,7 @@ const RULES: Rule[] = [
   { m: "POST", re: /^\/api\/import\/literature$/ },
   { m: "POST", re: /^\/api\/import\/measurements$/ },
   { m: "POST", re: /^\/api\/import\/file$/ },
+  { m: "POST", re: /^\/api\/import\/scan-page$/ },
   { m: "POST", re: /^\/api\/import\/image$/ },
   // 文献 / 论文
   { m: "POST", re: /^\/api\/papers$/ },
@@ -73,6 +77,8 @@ const RULES: Rule[] = [
   { m: "POST", re: /^\/api\/executions\/[^/]+\/preparation$/ },
   { m: "POST", re: /^\/api\/executions\/[^/]+\/confirm-preparation$/ },
   { m: "POST", re: /^\/api\/executions\/[^/]+\/save-as-protocol$/ },
+  { m: "POST", re: /^\/api\/research-databases(?:\/[^/]+\/(?:draft|review))?$/ },
+  { m: "POST", re: /^\/api\/executions\/[^/]+\/record-form(?:\/(?:entries|batch|map))?$/ },
   { m: "POST", re: /^\/api\/executions\/[^/]+\/events$/ },
   { m: "POST", re: /^\/api\/executions\/[^/]+\/events\/[^/]+\/edit$/ },
   { m: "POST", re: /^\/api\/executions\/[^/]+\/pause-assist$/ },
@@ -92,6 +98,8 @@ const RULES: Rule[] = [
   { m: "POST", re: /^\/api\/analysis\/tasks$/ },
   { m: "POST", re: /^\/api\/analysis\/tasks\/[^/]+\/candidates$/ },
   { m: "POST", re: /^\/api\/analysis\/tasks\/[^/]+\/recommend$/ },
+  { m: "POST", re: /^\/api\/analysis\/tasks\/[^/]+\/(?:kernel|kernel-plan|assemble)$/ },
+  { m: "POST", re: /^\/api\/analysis\/tasks\/[^/]+\/kernel\/[^/]+\/table$/ },
   { m: "POST", re: /^\/api\/analysis\/tasks\/[^/]+\/result$/ },
   { m: "POST", re: /^\/api\/analysis\/results\/[^/]+\/edit$/ },
   { m: "POST", re: /^\/api\/reports$/ },
@@ -100,7 +108,7 @@ const RULES: Rule[] = [
   { m: "POST", re: /^\/api\/reports\/[^/]+\/blocks\/[^/]+\/confirm$/ },
   { m: "POST", re: /^\/api\/reports\/[^/]+\/draft$/ },
   { m: "POST", re: /^\/api\/chats$/ },
-  { m: "POST", re: /^\/api\/chats\/[^/]+\/send$/ },
+  { m: "POST", re: /^\/api\/chats\/[^/]+\/(?:send|scope)$/ },
   { m: "POST", re: /^\/api\/chats\/[^/]+\/messages\/[^/]+\/(cancel|retry|adopt)$/ },
   { m: "POST", re: /^\/api\/change-hits$/ },
   // 知识命名空间（写 / 审阅）
@@ -142,21 +150,26 @@ export async function handler(req: Request): Promise<Response> {
   // Edge 活性检查：**只证明 Edge 自己活着**，不触后端（后端可达性另由真实业务请求验证）。
   if (p.endsWith("/healthz")) return json(200, { ok: true, edge: "alive" });
 
+  const modelRoute = p.match(/(\/site-ai\/(?:status|demo)|\/model\/v1\/(?:chat\/completions|models))$/)?.[1];
+  if (modelRoute) return siteAi(req, modelRoute);
+
   if (!BACKEND || !TOKEN) return json(503, { error: "service_not_configured" });
 
   const idx = p.indexOf("/api/");
   if (idx < 0) return json(404, { error: "not found" });
   const apiPath = p.slice(idx);
+  const exercise = apiPath.match(/^\/api\/exercises\/[0-9a-f-]{36}(\/api\/.*)$/);
+  const route = exercise?.[1] ?? apiPath;
 
   const method = req.method.toUpperCase();
   if (method === "OPTIONS") return new Response(null, { status: 204 });
   if (!["GET", "POST", "HEAD"].includes(method)) return json(405, { error: "method not allowed" });
 
-  if (DISABLED.has(apiPath) || [...DISABLED].some((d) => apiPath.startsWith(d + "/"))) {
+  if (DISABLED.has(route) || [...DISABLED].some((d) => route.startsWith(d + "/"))) {
     return json(403, { error: "forbidden" });
   }
   const rm = method === "HEAD" ? "GET" : method;
-  if (!RULES.some((r) => r.m === rm && r.re.test(apiPath))) {
+  if (!(rm === "POST" && route === "/api/exercises" && !exercise) && !RULES.some((r) => r.m === rm && r.re.test(route))) {
     return json(404, { error: "unknown route" });
   }
 

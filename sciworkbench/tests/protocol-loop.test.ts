@@ -50,13 +50,13 @@ function proto(s: LocusState, topicId: string, steps: ProtocolStep[]) {
 }
 
 // T03 / EXP01：方案整版快照追加；引用固定 revision
-test("T03 方案修订追加整版快照；旧 revision 不动；无原因拒绝", () => {
+test("T03 方案修订追加整版快照；旧 revision 不动；原因选填", () => {
   const { s, topicId } = base();
   const r = proto(s, topicId, [step("s1", "配缓冲液", 10), step("s2", " incubate", 30)]);
   let st = r.state;
   const pid = r.protocol.id;
-  assert.throws(() => editProtocol(st, pid, { steps: [step("s1", "配缓冲液", 15)], reason: "" }), /原因/);
-  const e = editProtocol(st, pid, { steps: [step("s1", "配缓冲液", 15), step("s2", " incubate", 30)], reason: "延长配液" });
+  const e = editProtocol(st, pid, { steps: [step("s1", "配缓冲液", 15), step("s2", " incubate", 30)] });
+  assert.equal(e.protocol.revisions[1].reason, "");
   st = e.state;
   assert.equal(e.protocol.revision, 2);
   assert.equal(e.protocol.revisions.length, 2);

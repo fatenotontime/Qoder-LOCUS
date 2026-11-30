@@ -23,6 +23,7 @@ import { exportKnowledge } from "./knowledge-export.ts";
 import { canonicalHash, knowledgeRef as makeKnowledgeRef } from "../domain/knowledge.ts";
 import type { ItemPayload, KnowledgeRef } from "../domain/knowledge.ts";
 import { effectiveSnapshot, appendEvent } from "./experiment.ts";
+import { validateKernelSpec } from "./kernel.ts";
 
 const now = () => new Date().toISOString();
 const str = (v: unknown): string => String(v ?? "").trim();
@@ -127,6 +128,7 @@ export function resolveFragment(state: LocusState, ref: ObjectRef): ContextFragm
         `目的：${snap?.purpose ?? "（未写）"}`,
         `步骤：${(snap?.steps ?? []).map((s) => `${s.op}${s.durationMin === null ? "(时长未知)" : `(${s.durationMin}min${s.estimated ? "估" : ""})`}`).join(" → ")}`,
         `事件（${e.events.length}）：${e.events.map((ev) => `[${ev.kind}] ${ev.text}${ev.actual.durationMin !== undefined ? ` 实际${ev.actual.durationMin}min` : ""}`).join("；") || "无"}`,
+        ...(e.recordOutputs?.length ? ["已整理的观测：" + e.recordOutputs.at(-1)!.description] : []),
         `状态：${e.status}`,
       ];
       return { ...base, label: `执行 · ${p?.name ?? e.protocolId}${recon ? "（文献重构）" : ""}`, version: `r${e.protocolRevision}${e.preparation?.snapshot ? `＋${e.preparation.adjustments.length}差异` : ""}`, excerpt: cap(lines.join("\n")) };
@@ -207,7 +209,14 @@ export function createAnalysisTask(
     if (!q) throw new AppError(404, `子问题不存在：${subquestionId}`);
     if (q.topicId !== input.topicId) throw new AppError(422, "子问题不属于该课题。");
   }
-  const core = (input.core ?? []).map(cleanRef);
+  const initial = (input.core ?? []).map(cleanRef);
+  const auto = initial.filter((ref) => ref.kind === "execution").flatMap((ref): ObjectRef[] => {
+    const e = state.executions.find((item) => item.id === ref.id && item.topicId === input.topicId);
+    const artifact = e?.recordOutputs?.at(-1);
+    if (!e || !artifact) return [];
+    return [{ kind: "table", id: artifact.tableId }, { kind: "asset", id: artifact.contextId }];
+  });
+  const core = [...new Map([...initial, ...auto].map((ref) => [refKeyOf(ref), ref])).values()];
   if (!core.length) throw new AppError(422, "分析任务须至少挂一个核心对象（执行/测量/数据表）。");
   if (!core.some((r) => ["execution", "measurement", "table"].includes(r.kind))) {
     throw new AppError(422, "分析任务的核心须来自执行或测量数据（方案/知识卡可作补充核心）。");
@@ -241,6 +250,23 @@ export function setTaskCandidates(
   });
   const task: AnalysisTaskRecord = { ...cur, optional: list, updatedAt: now() };
   return { state: { ...state, analysisTasks: state.analysisTasks.map((t) => (t.id === taskId ? task : t)) }, task };
+}
+
+/** 单卡加入只修改对应候选，保留该任务其余已保存选项。 */
+export function includeTaskCandidate(state: LocusState, taskId: string, input: unknown) {
+  const task = state.analysisTasks.find((entry) => entry.id === taskId);
+  if (!task) throw new AppError(404, "分析任务不存在。");
+  const ref = cleanRef(input);
+  if (ref.kind !== "card" && ref.kind !== "item") throw new AppError(422, "请选择已审阅的知识卡。");
+  const topicIds = referenceTopicIds(state, ref);
+  if (topicIds.length && !topicIds.includes(task.topicId)) throw new AppError(422, "知识卡与分析任务不属于同一课题。");
+  if (task.core.some((entry) => refKeyOf(entry) === refKeyOf(ref))) return { state, task };
+  const included = cleanOptionalItem(state, { ref, included: true });
+  assertSelectable(state, included.ref);
+  const exists = task.optional.some((entry) => refKeyOf(entry.ref) === refKeyOf(ref));
+  const optional = exists ? task.optional.map((entry) => refKeyOf(entry.ref) === refKeyOf(ref) ? included : entry) : [included, ...task.optional];
+  const updated = { ...task, optional, updatedAt: now() };
+  return { state: { ...state, analysisTasks: state.analysisTasks.map((entry) => entry.id === taskId ? updated : entry) }, task: updated };
 }
 
 /** 引用对象的当前可校验版本（工作台入口改版检测；读不到返回 null=不可校验）。 */
@@ -340,7 +366,7 @@ export function applyTaskSelection(state: LocusState, taskId: string, sel: Clean
 }
 
 /** 冻结上下文快照：实际将发送的碎片＋版本＋目的＋模型＋提示词版本＋hash。 */
-export function buildSnapshot(state: LocusState, task: AnalysisTaskRecord, purpose: string, model: string, promptVersion: string): ContextSnapshot {
+export function buildSnapshot(state: LocusState, task: AnalysisTaskRecord, purpose: string, model: string, promptVersion: string, dataProfile?: unknown): ContextSnapshot {
   const refs: ObjectRef[] = [];
   if (task.subquestionId) refs.push({ kind: "subquestion", id: task.subquestionId });
   refs.push(...task.core, ...task.optional.filter((o) => o.included).map((o) => o.ref));
@@ -350,13 +376,15 @@ export function buildSnapshot(state: LocusState, task: AnalysisTaskRecord, purpo
   const summary = `课题「${topic?.name ?? task.topicId}」· ${fragments.length} 个碎片（核心 ${task.core.length} ＋ 候选 ${task.optional.filter((o) => o.included).length}${task.subquestionId ? " ＋ 子问题" : ""}）`;
   return {
     at: now(), purpose, summary, model, promptVersion,
-    hash: contentHash(JSON.stringify({ purpose, fragments })),
+    hash: contentHash(JSON.stringify({ purpose, fragments, dataProfile })),
     fragments,
+    ...(dataProfile === undefined ? {} : { dataProfile }),
   };
 }
 
 export function snapshotInput(snap: ContextSnapshot): string {
   return `研究目的：${snap.purpose}\n上下文摘要：${snap.summary}\n\n上下文碎片（冻结，hash ${snap.hash}）：\n` +
+    (snap.dataProfile === undefined ? "" : "核心和所选表格画像（类型、单位及原样值）：\n" + JSON.stringify(snap.dataProfile) + "\n\n") +
     snap.fragments.map((f, i) => `【碎片 ${i + 1} · ${f.label} · ${f.version} · ${f.ref.kind}:${f.ref.id}】\n${f.excerpt}`).join("\n\n");
 }
 
@@ -371,19 +399,27 @@ export function applyRecommendation(
   if (!cur) throw new AppError(404, `分析任务不存在：${taskId}`);
   const obj = (value ?? {}) as { methods?: unknown; unknowns?: unknown };
   if (!Array.isArray(obj.methods)) throw new AppError(422, "方法推荐结果结构不符：缺少 methods。");
+  const unknowns = (Array.isArray(obj.unknowns) ? obj.unknowns : []).map(str).filter(Boolean);
   const methods = obj.methods.map((m) => {
     const o = (m ?? {}) as Record<string, unknown>;
     const name = str(o.name);
     if (!name) throw new AppError(422, "推荐方法缺少名称。");
+    let kernel;
+    if (o.kernel != null) {
+      try { kernel = validateKernelSpec(state, cur, o.kernel).spec; }
+      catch (error) { unknowns.push("Python 字段映射待复核：" + (error instanceof Error ? error.message : "映射无效")); }
+    }
     return {
       name, software: str(o.software), rationale: str(o.rationale),
+      ...(Array.isArray(o.steps) ? { steps: o.steps.map(str).filter(Boolean) } : {}),
+      ...(kernel ? { kernel } : {}),
       expectedArtifacts: (Array.isArray(o.expectedArtifacts) ? o.expectedArtifacts : []).map(str).filter(Boolean),
       acceptanceItems: (Array.isArray(o.acceptanceItems) ? o.acceptanceItems : []).map(str).filter(Boolean),
     };
   });
   const task: AnalysisTaskRecord = {
     ...cur, snapshot,
-    recommendation: { methods, unknowns: (Array.isArray(obj.unknowns) ? obj.unknowns : []).map(str).filter(Boolean), raw, at: now() },
+    recommendation: { methods, unknowns, raw, at: now() },
     updatedAt: now(),
   };
   return { state: { ...state, analysisTasks: state.analysisTasks.map((t) => (t.id === taskId ? task : t)) }, task };
@@ -417,7 +453,7 @@ export function submitResult(
   const params = str(input.params);
   const hasData = assetIds.some((id) => {
     const a = state.assets.find((x) => x.id === id)!;
-    return !a.text.startsWith("data:") && /\.(csv|tsv|json|txt|md)$/i.test(a.name);
+    return !a.text.startsWith("data:") && /\.(csv|tsv|xlsx|json|txt|md)$/i.test(a.name);
   });
   const missing: string[] = [];
   if (!hasData) missing.push("未附数据文件（只有图/脚本不算可复现）");
@@ -449,7 +485,7 @@ export function editResult(
   const params = patch.params !== undefined ? str(patch.params) : cur.params;
   const hasData = cur.assetIds.some((id) => {
     const a = state.assets.find((x) => x.id === id);
-    return a && !a.text.startsWith("data:") && /\.(csv|tsv|json|txt|md)$/i.test(a.name);
+    return a && !a.text.startsWith("data:") && /\.(csv|tsv|xlsx|json|txt|md)$/i.test(a.name);
   });
   const missing: string[] = [];
   if (!hasData) missing.push("未附数据文件（只有图/脚本不算可复现）");
@@ -659,6 +695,22 @@ export function createChat(
     messages: [], createdAt: now(), updatedAt: now(),
   };
   return { state: { ...state, chats: [...state.chats, chat] }, chat };
+}
+
+export function setChatScope(state: LocusState, id: string, input: unknown) {
+  const chat = state.chats.find((entry) => entry.id === id);
+  if (!chat) throw new AppError(404, "找不到该会话。");
+  if (chat.messages.some((message) => message.status === "running")) throw new AppError(409, "本轮回答正在生成，请稍后再调整引用。");
+  if (!Array.isArray(input) || input.length > 24) throw new AppError(422, "一次最多选择 24 个引用。");
+  const scope = [...new Map(input.map(cleanRef).map((ref) => [refKeyOf(ref),ref])).values()];
+  for (const ref of scope) {
+    const topics = referenceTopicIds(state, ref);
+    if (!topics.includes(chat.topicId)) throw new AppError(422, "只能引用本课题的材料。");
+    assertSelectable(state, ref);
+    resolveFragment(state, ref);
+  }
+  const updated: ChatSessionRecord = { ...chat, scope, updatedAt: now() };
+  return { ...state, chats: state.chats.map((entry) => entry.id === id ? updated : entry) };
 }
 
 export function chatScopeSnapshot(state: LocusState, chat: ChatSessionRecord, purpose: string, model: string): ContextSnapshot {

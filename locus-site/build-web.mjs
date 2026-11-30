@@ -3,6 +3,8 @@
 //   <publicDir> 例：F:/Qoder dev competition/sciworkbench/public
 //   [outDir]   默认本目录下的 web/
 //   --mode=trial   线上试玩/既有发布：注入 shim（默认，行为不变）
+//   --online-exercise  公开展示进入时连接已配置的竞赛后端；服务不可用时可查看预存记录。
+//   --site-ai  在公开展示的对话页接入由 Site Secrets 配置的样本助手。
 //   --mode=public  公开展示：打包 demo-data，注入展示配置（app.js 展示模式接线），把设置折扇作为新增入口挂到既有首页（不改首页结构与既有入口）；
 //                  旧 /demo/demo.html 改为跳转兼容页（进入原工作台展示模式，不再渲染独立 demo-app.js）
 import { cpSync, existsSync, readFileSync, writeFileSync, copyFileSync, rmSync, mkdirSync } from "node:fs";
@@ -168,7 +170,10 @@ if (MODE === "public") {
       baseUrl: "/demo-data",
       zipUrl: ZIP_URL,
       topicId: manifest.projectId,
-      label: "展示课题 · 只读",
+      label: "展示课题",
+      onlineExercise: argv.includes("--online-exercise"),
+      siteAi: argv.includes("--site-ai"),
+      showcase: existsSync(join(dst, "snapshot", "showcase.json")),
     };
     html = html.replace(/<\/head>/i, `  <script>window.__LOCUS_DISPLAY__=${JSON.stringify(displayCfg)};</script>\n</head>`);
   }

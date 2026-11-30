@@ -211,6 +211,10 @@ export function buildNetwork(state: LocusState): Network {
     const tn: NetNode = { key: key("table", t.id), kind: "table", id: t.id, label: `${t.name}${t.origin === "reconstructed" ? "（文献重构）" : ""}`, version: ver(t.revision) };
     add(tn);
     link(asset(t.assetId), tn, "provenance", "run");
+    if (t.executionId) {
+      const execution = nodes.get(key("execution", t.executionId)) ?? gapNode("execution", t.executionId);
+      link(execution, tn, "provenance", "human", "数据表随执行归档");
+    }
   }
 
   // 分析任务 → 核心/候选对象（数据 lineage，卡片 support）

@@ -168,6 +168,18 @@ const walkRel = (dir) => { for (const name of readdirSync(dir).sort()) { const p
 addSum("fixture.json");
 walkRel(join(OUT, "originals"));
 for (const f of ["state.json", "manifest.json", "context-map.json", "references.json", "knowledge.json", "ai-products.json", "next-steps.json", "report-snippet.md", "figures.json", "chain-90d.json", "exports/report.docx", "exports/traceability.zip"]) addSum(`snapshot/${f}`);
+if (existsSync(join(OUT, "snapshot/showcase.json"))) {
+  const interactive = JSON.parse(readFileSync(join(OUT, "snapshot/showcase.json"), "utf8"));
+  const imagePath = "originals/darwin-ocr-demo.png";
+  if (interactive.record.imagePath !== imagePath || !existsSync(join(OUT, imagePath))) bad("互动样本缺手写原图");
+  else addSum(imagePath);
+  const receipts = interactive.replay.batches.flatMap((b) => b.receipt.cardIds);
+  const quotes = interactive.replay.batches.flatMap((b) => b.evidence);
+  if (new Set(receipts).size < 11 || quotes.some((e) => e.payload.locationStatus !== "matched") ||
+      new Set(quotes.map((e) => e.payload.quote)).size < 11) bad("互动样本需要至少 11 张已定位的独立卡");
+  else ok("互动样本 · " + new Set(receipts).size + " 张卡可回放");
+  addSum("snapshot/showcase.json");
+}
 addSum("locus-demo-public.zip");
 writeFileSync(join(OUT, "SHA256SUMS.txt"), sums.join("\n") + "\n", "utf8");
 ok(`SHA256SUMS.txt 已生成（${sums.length} 行）`);

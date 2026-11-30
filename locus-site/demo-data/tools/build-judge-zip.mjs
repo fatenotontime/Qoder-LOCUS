@@ -33,9 +33,10 @@ walk(join(OUT, "docs"));
 
 const zipReadme = `# LOCUS 公开展示 · 评委样本包
 
-本包为「种子经海水漂流后的萌发（达尔文 1859）」公开展示样本，全部原件为公有领域，可自由查看与再分发。
+本包为「种子经海水漂流后的萌发（达尔文 1859）」公开展示样本，历史原件属公有领域，另附本项目制作的可再分发演示手稿。
 
-- originals/            可再分发原件与数据集（达尔文原文摘录、Wikisource 影印页 wikitext、CSV 数据集）
+- originals/            可再分发原件与数据集（达尔文原文摘录、Wikisource 影印页 wikitext、CSV 数据集、用于 OCR 核对的演示手稿）
+- originals/extension/   海水漂浮延伸实验。方案 PDF、模拟手写记录与模拟计数表，编号 DW-EXT-01
 - docs/来源与许可.md    来源、许可、页码两套编号、性质声明
 - docs/五步走查.md      展示主线五步走查
 - docs/站内映射.md      站内对象 ↔ 本包文件映射
