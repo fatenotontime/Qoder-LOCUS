@@ -57,10 +57,10 @@ test("推导：缺环记缺口、不报错（测量无样品执行）", () => {
   assert.equal(d.gaps[0].code, "source_missing");
 });
 
-test("推导结果与前端旧逻辑一致（同一实现对照）", () => {
+test("推导与「测量→样品→执行→方案」口径一致（独立参照实现）", () => {
   const s = fixture();
   const picks = [{ kind: "measurement", id: "me1" }];
-  // 前端旧逻辑（renderAnalysisForm）：测量→样品→执行→方案，seen 去重。
+  // 独立参照实现（原前端推导，现已后端化为 deriveCore）：测量→样品→执行→方案，seen 去重。
   const core: { kind: string; id: string }[] = picks.map((p) => ({ ...p }));
   const seen = new Set(core.map((r) => `${r.kind}:${r.id}`));
   for (const d of [...core]) {
@@ -88,6 +88,20 @@ test("角色：任务 core/selected/optional/context 分类；core.selectable=fa
   assert.ok(m.nodes.some((n) => n.role === "context" && n.key === "asset:as1")); // 表的上游原件作 context
   assert.equal(m.nodes.some((n) => n.key === "card:c2"), false); // 未审卡不入
   assert.equal(m.scope.frozen, false);
+});
+
+test("采用前置：adoptable 与 selectable 同口径校验，未确认/缺定位不可采用并给原因", () => {
+  const s = fixture();
+  (s as any).cards.push({ id: "c3", assetId: "as1", rawText: "确认但缺定位卡", locator: { sectionQuote: "" }, extracted: { fields: {}, units: [], conditions: [] }, unknowns: [], secondaryCitation: false, audit: "confirm", importance: null, note: "", reason: "", extraction: "manual", mechanical: false, revision: 1, history: [], createdAt: ISO, updatedAt: ISO });
+  (s as any).analysisTasks = [{ id: "tk1", topicId: "tpA", title: "任务1", core: [], optional: [{ ref: { kind: "card", id: "c1" }, included: true }, { ref: { kind: "card", id: "c3" }, included: true }], resultIds: [], createdAt: ISO, updatedAt: ISO }];
+  const m = buildContextMap(s, { topicId: "tpA", taskId: "tk1" });
+  const by = (k: string) => m.nodes.find((n) => n.key === k)!;
+  assert.equal(by("card:c1").selectable, true);
+  assert.equal(by("card:c1").adoptable, true); // 已确认 + 有定位 → 可正式采用
+  assert.equal(by("card:c3").selectable, true); // 仍可作为候选
+  assert.equal(by("card:c3").adoptable, false); // 但不可正式采用
+  assert.equal(by("card:c3").adoptBlockedReason, "缺原文定位");
+  assert.equal(by("topic:tpA").adoptable, false); // 非知识卡不可采用
 });
 
 test("建任务前：pick 推导为 core；已入候选卡为 selected；其余同课题对象为 optional", () => {

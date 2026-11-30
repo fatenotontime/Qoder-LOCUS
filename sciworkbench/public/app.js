@@ -986,7 +986,7 @@ function renderMiddle() {
     }).join("");
     const map = '<details class="mini locus-analysis-context" data-analysis-context="' + esc(t.id) +
       '"' + (ui.openAnalysisMap === t.id || linked.length ? " open" : "") + '><summary>上下文与引用</summary><div data-task-map>' +
-      contextMapHtml(state, ui, t) + '</div></details>';
+      contextMapHtml(state, ui, t) + (displayMode ? "" : '<button type="button" class="quiet" data-reference-map>查看引用关系</button>') + '</div></details>';
     content.innerHTML = toolbar + '<section class="analysis-source-list"><h3>本次记录</h3>' + (sources || '<p class="hint">尚未关联数据。</p>') +
       '</section>' + map + (displayMode ? "" : analysisScriptHtml(ui, t));
     if (t.snapshot || run) renderDisplayContextMap(content.querySelector("[data-task-map]"), t.id);

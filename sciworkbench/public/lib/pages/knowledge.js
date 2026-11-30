@@ -717,6 +717,16 @@ function comparisonHtml(state, ui, currentRows) {
   return `<details class="kz-compare"><summary>跨文献并列 ${comparable.length} 组</summary>${comparable.map(renderGroup).join("")}</details>`;
 }
 
+function pendingStatementsHtml(state, ui) {
+  if (state.display?.readOnly) return "";
+  const items = (state.knowledge?.items ?? []).filter(({ payload }) => !payload.cardId
+    && payload.origin?.createdBy === "human" && payload.review?.status === "pending"
+    && (payload.topicIds ?? []).includes(ui.topicId));
+  if (!items.length) return "";
+  return `<section class="kz-statements"><h3>人工陈述待审</h3>${items.map((env) =>
+    `<details class="mini"><summary>${esc(env.payload.text)}</summary>${kzItemHtml(state, env, ui)}</details>`).join("")}</section>`;
+}
+
 export function knowledgeWorkspaceHtml(state, ui) {
   currentRunFromState(state, ui);
   const all = knowledgeRows(state, ui);
@@ -748,7 +758,7 @@ export function knowledgeWorkspaceHtml(state, ui) {
         </div>
         <nav class="kz-queue-tabs" aria-label="审阅状态">${["todo", "cand"].map((tab) => `<button type="button" class="kztab" data-kztab="${tab}" aria-pressed="${prefs.tab === tab}">${KZ_STATUS[tab]} <span data-kz-tab-count="${tab}">${all.filter((r) => r.tab === tab).length}</span></button>`).join("")}
           <details class="kz-other-status"><summary>其他状态</summary><div>${["info", "skip", "excl"].map((tab) => `<button type="button" class="kztab" data-kztab="${tab}" aria-pressed="${prefs.tab === tab}">${KZ_STATUS[tab]} <span data-kz-tab-count="${tab}">${all.filter((r) => r.tab === tab).length}</span></button>`).join("")}</div></details></nav>
-        <div id="kz-overview-list" class="kz-overview-list"><div data-kz-comparisons>${comparisonHtml(state, ui, all)}</div><div data-kz-queue-rows>${queueBody(state, ui, all)}</div></div>
+        <div id="kz-overview-list" class="kz-overview-list"><div data-kz-comparisons>${comparisonHtml(state, ui, all)}</div><div data-kz-queue-rows>${queueBody(state, ui, all)}</div>${pendingStatementsHtml(state, ui)}</div>
       </section>
       <aside class="kz-workstation"><div data-kz-stage>${stageHtml(state, ui)}</div>
         ${!readOnly ? `<button type="button" class="primary" data-kz-start data-toggle-create aria-controls="create-area"
